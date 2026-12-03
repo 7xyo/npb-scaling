@@ -134,6 +134,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         working-directory: dist
         run: |
+          # Publishing a release in the UI can create the tag and trigger this build.
+          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$tags"; then
+            echo "Release already exists for $GITHUB_REF_NAME. Leaving its assets unchanged."
+            exit 0
+          fi
           fedora="npb-scaling-$GITHUB_REF_NAME-fedora-x86_64.tar.gz"
           windows="npb-scaling-$GITHUB_REF_NAME-windows-x86_64.zip"
           sha256sum "$fedora" "$windows" > SHA256SUMS
