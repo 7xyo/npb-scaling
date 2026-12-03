@@ -1,0 +1,13 @@
+NAS Parallel Benchmarks 3.0, unofficial OpenMP C version
+
+The benchmark sources derive from the Omni OpenMP C version and the NASA
+Advanced Supercomputing Division benchmarks. The source files retain the
+author and translation credits.
+
+Copyright 2014 University of Versailles Saint Quentin en Yvlines
+Copyright 2000 Omni OpenMP Compiler Project
+Copyright 1991-2014 NASA Advanced Supercomputing Division
+
+Permission to use, copy, distribute and modify this software for any
+purpose with or without fee is hereby granted.
+This software is provided "as is" without express or implied warranty.

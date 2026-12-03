@@ -1,0 +1,9 @@
+/bin/
+/dist/
+/results/
+/*_class_*_physical_cores.csv
+/config/make.def
+/sys/setparams
+__pycache__/
+*.o
+npbparams.h

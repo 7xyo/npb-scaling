@@ -1,0 +1,10 @@
+CC = gcc
+CLINK = $(CC)
+C_LIB = -lm
+C_INC = -I../common
+CFLAGS = -O3 -fopenmp -mcmodel=medium
+CLINKFLAGS = -O3 -fopenmp -mcmodel=medium
+UCC = cc -O
+BINDIR = ../bin
+RAND = randdp
+WTIME = wtime.c
