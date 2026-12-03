@@ -17,6 +17,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from scaling_host import cpu_model, memory_budget, physical_cpus
+from scaling_report import build_report
 from scaling_results import HISTORY, ROOT, completed, new_id, save_manifest, timestamp, write_summary
 from scaling_workloads import BENCHMARKS, validate_run
 
@@ -297,8 +298,25 @@ def main():
     parser.add_argument("--results-dir", type=Path, default=history, help="experiment history directory")
     parser.add_argument("--list", action="store_true", help="list the ten most recent completed sweeps")
     parser.add_argument("--all", action="store_true", help="include archived experiments with --list")
+    parser.add_argument("--report", nargs="+", metavar="ID_OR_PATH",
+                        help="write an HTML report for one experiment or history, or compare two")
+    parser.add_argument("--output", type=Path, help="HTML report path (default: npb-report.html)")
+    parser.add_argument("--functional-check", action="store_true",
+                        help="label timing data collected for a compatibility check")
     parser.add_argument("--legacy", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.report:
+        if args.benchmark or args.list or args.all or len(args.report) > 2:
+            parser.error("--report takes one or two inputs without a benchmark or --list")
+        try:
+            output = args.output or Path("npb-report.html")
+            build_report(args.report, args.results_dir, output, args.functional_check)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Saved {output.resolve()}")
+        return
+    if args.output or args.functional_check:
+        parser.error("--output and --functional-check require --report")
     if args.list:
         if args.benchmark:
             parser.error("--list takes no benchmark")

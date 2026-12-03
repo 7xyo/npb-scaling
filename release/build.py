@@ -33,7 +33,8 @@ KERNEL_SOURCES = (
     "common/npb-C.h", "common/npb_runtime.h", "common/c_randdp.c",
     "common/c_timers.c", "common/c_print_results.c", "common/wtime.h", "common/wtime_openmp.c",
 )
-RUNNER_SOURCES = ("run_benchmark.py", "scaling_host.py", "scaling_results.py", "scaling_workloads.py")
+RUNNER_SOURCES = ("run_benchmark.py", "scaling_host.py", "scaling_results.py", "scaling_workloads.py",
+                  "scaling_report.py", "scaling_report_page.py")
 
 
 def sha256(path):
