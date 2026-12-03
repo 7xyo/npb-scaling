@@ -35,7 +35,8 @@ def verify(command, additional_ep=False):
                 rows = list(csv.DictReader(stream))
             with path.with_name("summary.csv").open(newline="") as stream:
                 summary = list(csv.DictReader(stream))
-            if len(rows) != 2 or len(summary) != 2:
+            count_total = len(record["core_counts"])
+            if len(rows) != count_total or len(summary) != count_total:
                 raise ValueError(f"missing raw or summary rows: {path}")
             for row in rows:
                 count = int(row["Threads"])
@@ -48,12 +49,25 @@ def verify(command, additional_ep=False):
                     raise ValueError(f"wrong worker placement or verification: {row}")
                 if not (path.parent / row["Log"]).is_file():
                     raise ValueError(f"missing run log: {row}")
-            if record["mode"] == "weak" and len(list(path.parent.glob("logs/reference*.log"))) != 2:
+            if record["mode"] == "weak" and len(list(path.parent.glob("logs/reference*.log"))) != count_total:
                 raise ValueError(f"missing one-core reference runs: {path}")
 
         listed = subprocess.check_output([*command, "--list"], cwd=cwd, text=True, timeout=30)
         if any(path.parent.name not in listed for path in manifests):
             raise ValueError("the experiment history is incomplete")
+        # Use one history twice to test the comparison path on a single CI host.
+        subprocess.run([*command, "--report", history, history, "--functional-check",
+                        "--output", "scaling-report.html"], cwd=cwd, check=True, timeout=30)
+        html = (cwd / "scaling-report.html").read_text(encoding="utf-8")
+        marker = '<script id="report-data" type="application/json">'
+        report = json.loads(html.split(marker, 1)[1].split("</script>", 1)[0])
+        if len(report["cases"]) != 6 or report["omitted"] or not report["functional"]:
+            raise ValueError("the HTML comparison is incomplete")
+        for case in report["cases"]:
+            if case["counts"] != [1, 2] and not (additional_ep and case["name"] == "EP S · weak"):
+                raise ValueError(f"unexpected report core counts: {case['name']}")
+            if len(case["series"]) != 2 or case["series"][0] != case["series"][1]:
+                raise ValueError(f"unexpected report comparison: {case['name']}")
         bad = subprocess.run([*command, "ep", "S", "--cores", "1,999999", *common],
                              cwd=cwd, capture_output=True, text=True, timeout=30)
         if bad.returncode == 0 or "choose distinct core counts" not in bad.stderr:

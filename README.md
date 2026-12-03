@@ -54,6 +54,29 @@ tar -xzf "$archive"
   `results/experiments` in the working directory. Use `--results-dir PATH`
   to set another location. `--list --all` includes older completed runs.
 
+## Interactive reports
+
+Use `--report` with a saved experiment or a history directory. Open the
+generated HTML in a browser. The file works offline. A history contributes
+its latest completed run for each benchmark, class, and scaling mode.
+
+```bash
+python run_benchmark.py --report results/experiments --output report.html
+python run_benchmark.py --report fedora-runs windows-runs --output comparison.html
+```
+
+On a package that includes reports, replace `python run_benchmark.py` with
+`./npb-scaling` on Fedora or `.\npb-scaling.exe` in PowerShell. The
+source command can also read experiment folders created by v0.1.0.
+
+For a cross-system comparison, copy both saved histories to one machine.
+Run the same benchmark classes and modes on both systems. Use the same
+hardware, core counts, warm-ups and repetitions when measuring the effect
+of the operating system. The report pairs identical workloads using shared
+core counts and lists cases it skipped. The elapsed-time ratio is measured
+relative to the first input. For timings collected only to check the package
+or from a VM used for compatibility testing, add `--functional-check`.
+
 ## Building and releasing
 
 Build natively with Python, Clang, LLVM OpenMP, and PyInstaller 6.22.3. On
