@@ -24,6 +24,8 @@ jobs:
       - name: Build Fedora archive
         shell: bash
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           version=v0.2.0
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="$GITHUB_REF_NAME"; fi
           python3 -m venv /tmp/npb-venv
@@ -73,6 +75,8 @@ jobs:
       contents: read
     runs-on: windows-2025
     steps:
+      - name: Preserve source line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
