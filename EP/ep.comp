@@ -1,0 +1,82 @@
+// EP random stream and Gaussian rejection method from ep.c.
+// Each invocation handles 512 consecutive pairs. One dispatch covers class S.
+#version 430
+#extension GL_ARB_gpu_shader_int64 : require
+layout(local_size_x = 64) in;
+uniform uint first_lane;
+
+struct Partial {
+    dvec2 sums;
+    uint bins[10];
+    uint invalid;
+    uint padding;
+};
+layout(std430, binding = 0) writeonly buffer Results { Partial results[]; };
+shared Partial scratch[64];
+
+const uint64_t A = 1220703125ul;
+const uint64_t MASK = (1ul << 46) - 1ul;
+
+double uniform_value(inout uint64_t seed) {
+    seed = (seed * A) & MASK;
+    return double(seed) / 35184372088832.0LF - 1.0LF;
+}
+
+// GLSL log() takes floats. Range reduction keeps |z| < 0.172 so the
+// atanh series through z^21 gives a double-precision approximation.
+double log64(double x) {
+    int e;
+    double m = frexp(x, e);
+    if (m < 0.7071067811865475244LF) {
+        m *= 2.0LF;
+        --e;
+    }
+    double z = (m - 1.0LF) / (m + 1.0LF);
+    double term = z, total = z;
+    for (int i = 3; i <= 21; i += 2) {
+        term *= z * z;
+        total += term / double(i);
+    }
+    return 2.0LF * total + double(e) * 0.6931471805599453094LF;
+}
+
+void main() {
+    uint lane = first_lane + gl_GlobalInvocationID.x;
+    uint64_t seed = 271828183ul;
+    uint64_t jump = A;
+    // Skip 1024 random numbers for each preceding lane modulo 2^46.
+    for (int i = 0; i < 10; ++i) jump = (jump * jump) & MASK;
+    for (; lane != 0u; lane >>= 1) {
+        if ((lane & 1u) != 0u) seed = (seed * jump) & MASK;
+        jump = (jump * jump) & MASK;
+    }
+    Partial p;
+    p.sums = dvec2(0);
+    p.invalid = p.padding = 0u;
+    for (int i = 0; i < 10; ++i) p.bins[i] = 0u;
+    for (int i = 0; i < 512; ++i) {
+        double x = uniform_value(seed);
+        double y = uniform_value(seed);
+        precise double radius = x*x + y*y;
+        if (radius <= 1.0LF && radius > 0.0LF) {
+            dvec2 pair = dvec2(x, y) * sqrt(-2.0LF * log64(radius) / radius);
+            double peak = max(abs(pair.x), abs(pair.y));
+            if (peak < 10.0LF) p.bins[uint(peak)]++;
+            else p.invalid++;
+            p.sums += pair;
+        }
+    }
+    uint id = gl_LocalInvocationIndex;
+    scratch[id] = p;
+    barrier();
+    for (uint stride = 32u; stride > 0u; stride >>= 1) {
+        if (id < stride) {
+            scratch[id].sums += scratch[id + stride].sums;
+            scratch[id].invalid += scratch[id + stride].invalid;
+            for (int i = 0; i < 10; ++i)
+                scratch[id].bins[i] += scratch[id + stride].bins[i];
+        }
+        barrier();
+    }
+    if (id == 0u) results[gl_WorkGroupID.x] = scratch[0];
+}

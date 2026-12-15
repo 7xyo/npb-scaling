@@ -24,16 +24,16 @@ jobs:
       - name: Build Fedora archive
         shell: bash
         run: |
-          version=v0.1.0
+          version=v0.2.0
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="$GITHUB_REF_NAME"; fi
           python3 -m venv /tmp/npb-venv
-          /tmp/npb-venv/bin/pip install pyinstaller==6.22.3
+          /tmp/npb-venv/bin/pip install -r release/requirements-build.txt
           /tmp/npb-venv/bin/python release/build.py --version "$version" --output dist
       - name: Verify the assembled Fedora archive before uploading
         run: |
           mkdir unpacked
           tar -xzf dist/npb-scaling-*-fedora-x86_64.tar.gz -C unpacked
-          python3 release/smoke.py "$PWD/unpacked/npb-scaling/npb-scaling"
+          python3 release/smoke.py --all-cores "$PWD/unpacked/npb-scaling/npb-scaling"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npb-fedora
@@ -60,7 +60,7 @@ jobs:
             "registry.fedoraproject.org/fedora:$FEDORA_VERSION" bash -euc '
               for kernel in ep cg bt; do
                 for mode in strong weak; do
-                  /bundle/npb-scaling "$kernel" S --mode "$mode" --cores 1,2 --repetitions 1 --warmups 0
+                  /bundle/npb-scaling "$kernel" S --mode "$mode" --repetitions 1 --warmups 0
                 done
               done
               /bundle/npb-scaling --list > history.txt
@@ -94,10 +94,10 @@ jobs:
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          $version = 'v0.1.0'
+          $version = 'v0.2.0'
           if ($env:GITHUB_REF_TYPE -eq 'tag') { $version = $env:GITHUB_REF_NAME }
           $env:Path = "$env:MSYS2_ROOT\clang64\bin;$env:Path"
-          python -m pip install pyinstaller==6.22.3
+          python -m pip install -r release/requirements-build.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python release/build.py --version $version --output dist
       - name: Smoke test from PowerShell
@@ -106,7 +106,7 @@ jobs:
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath unpacked
           $python = (Get-Command python).Source
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-          & $python release/smoke.py "$PWD\unpacked\npb-scaling\npb-scaling.exe"
+          & $python release/smoke.py --all-cores "$PWD\unpacked\npb-scaling\npb-scaling.exe"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npb-windows

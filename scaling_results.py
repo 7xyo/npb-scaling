@@ -36,6 +36,23 @@ def completed(history):
     return sorted(records, key=lambda item: item["finished"], reverse=True)
 
 
+def timing_stats(times):
+    """Keep every sample. The CV warning is a diagnostic, never a filter."""
+    if not times or any(not math.isfinite(t) or t <= 0 for t in times):
+        raise ValueError("invalid elapsed time")
+    mean = statistics.mean(times)
+    sd = statistics.stdev(times) if len(times) > 1 else None
+    cv = 100 * sd / mean if sd is not None else None
+    warnings = []
+    if len(times) < 3:
+        warnings.append("few samples")
+    if cv is not None and cv > 5:
+        warnings.append("CV above 5%")
+    return {"Runs": len(times), "Mean_Time_sec": mean, "Std_Time_sec": sd,
+            "Median_Time_sec": statistics.median(times), "CV_pct": cv,
+            "Timing_warnings": ", ".join(warnings)}
+
+
 def summarize_rows(rows, mode):
     groups = defaultdict(dict)
     for row in rows:
@@ -50,17 +67,18 @@ def summarize_rows(rows, mode):
         groups[cores][repetition] = elapsed, rate
     if 1 not in groups:
         raise ValueError("a verified one-core baseline is required")
+    if sorted(groups[1]) != list(range(1, len(groups[1]) + 1)):
+        raise ValueError("measurement repetitions must start at one and be contiguous")
     baseline = statistics.mean(pair[0] for pair in groups[1].values())
     output = []
     for cores, samples in sorted(groups.items()):
         if samples.keys() != groups[1].keys():
             raise ValueError("incomplete or unmatched measurement repetitions")
         times, rates = zip(*samples.values())
-        mean = statistics.mean(times)
-        ratio = baseline / mean
+        stats = timing_stats(times)
+        ratio = baseline / stats["Mean_Time_sec"]
         output.append({
-            "Threads": cores, "Runs": len(times), "Mean_Time_sec": mean,
-            "Std_Time_sec": statistics.stdev(times) if len(times) > 1 else None,
+            "Threads": cores, **stats,
             "Mean_Mops_total": statistics.mean(rates),
             "Speedup": ratio if mode == "strong" else None,
             "Efficiency_pct": 100 * ratio / cores if mode == "strong" else 100 * ratio,

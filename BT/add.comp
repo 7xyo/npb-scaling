@@ -1,0 +1,6 @@
+void main() {
+    int id = first + int(gl_GlobalInvocationID.x);
+    ivec3 p = ivec3(id / (grid.y * grid.z), id / grid.z % grid.y, id % grid.z);
+    if (any(lessThanEqual(p, ivec3(0))) || any(greaterThanEqual(p, grid - 1))) return;
+    for (int m = 0; m < 5; ++m) u[5*id+m] += rhs[5*id+m];
+}

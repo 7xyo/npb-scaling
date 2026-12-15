@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a strong- or weak-scaling experiment on physical CPU cores."""
+"""Run NPB on physical CPU cores or on an NVIDIA RTX."""
 import argparse
 import csv
 import hashlib
@@ -12,11 +12,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from scaling_host import cpu_model, memory_budget, physical_cpus
+from scaling_host import cpu_model, cpu_vendor, memory_budget, physical_cpus, power_source
+from scaling_report import build_report
 from scaling_results import HISTORY, ROOT, completed, new_id, save_manifest, timestamp, write_summary
 from scaling_workloads import BENCHMARKS, validate_run
 
@@ -24,7 +26,8 @@ from scaling_workloads import BENCHMARKS, validate_run
 CLASSES = ("S", "W", "A", "B", "C")
 RAW_FIELDS = ("Benchmark", "Class", "Mode", "Threads", "Repetition", "Size", "Iterations",
               "Work_unit", "Work_units", "Units_per_core", "Matrix_nonzeros", "Time_sec",
-              "Mops_total", "Verification", "NPB_class", "Worker_CPUs", "Log")
+              "Mops_total", "Verification", "NPB_class", "Worker_CPUs", "Log",
+              "Process_sec", "Power_start", "Power_end")
 OMP_POLICY = {"OMP_DYNAMIC": "FALSE", "OMP_PROC_BIND": "close"}
 
 
@@ -134,8 +137,20 @@ def execute(command, cwd, cpus, log):
                OMP_PLACES=",".join("{%d}" % cpu for cpu in cpus),
                NPB_REPORT_AFFINITY="1", LC_ALL="C")
     with log.open("w") as output:
-        result = subprocess.run(command, env=env, cwd=cwd, stdout=output,
-                                stderr=subprocess.STDOUT)
+        started = time.monotonic()
+        with subprocess.Popen(command, env=env, cwd=cwd, stdout=output,
+                              stderr=subprocess.STDOUT) as result:
+            try:
+                while True:
+                    try:
+                        result.wait(timeout=10)
+                        break
+                    except subprocess.TimeoutExpired:
+                        print(f"  {log.stem} still running · {time.monotonic() - started:.0f} s elapsed",
+                              flush=True)
+            except BaseException:
+                result.kill()
+                raise
     if result.returncode:
         raise ValueError(f"benchmark exited with code {result.returncode}, see {log}")
     return log.read_text()
@@ -184,18 +199,31 @@ def prepare(working, build_input, params, args, base, counts, directory, manifes
 def collect(args, base, counts, cpus, settings, directory):
     benchmark = BENCHMARKS[args.benchmark]
     references, rows = {}, []
+    total = len(counts) * (args.warmups + args.repetitions + int(args.mode == "weak"))
+    current = 0
 
     def sample(count, team, label):
+        nonlocal current
+        current += 1
         command, cwd, problem = settings[count]
         log = directory / "logs" / f"{label}_p{count}.log"
+        print(f"[{current}/{total}] {label} · {team} core(s) · workload for {count} core(s) "
+              f"· {problem.units:,} {problem.unit}", flush=True)
+        power_start = power_source()
+        start = time.monotonic()
         output = execute(command, cwd, cpus[:team], log)
+        duration = time.monotonic() - start
+        power_end = power_source()
         try:
             elapsed, rate, signature = validate_run(
                 output, benchmark, problem, cpus[:team], references.get(count),
                 reference_run=(label == "reference"))
+            if elapsed > duration + 0.001:
+                raise ValueError("kernel time exceeds the enclosing process duration")
         except ValueError as error:
             raise ValueError(f"{error}; see {log}") from error
-        return elapsed, rate, signature, log.relative_to(directory).as_posix()
+        return (elapsed, rate, signature, log.relative_to(directory).as_posix(),
+                duration, power_start, power_end)
 
     with (directory / "raw.csv").open("x", newline="") as output:
         writer = csv.DictWriter(output, fieldnames=RAW_FIELDS)
@@ -209,7 +237,8 @@ def collect(args, base, counts, cpus, settings, directory):
         for index in range(args.repetitions):
             offset = index % len(counts)
             for count in counts[offset:] + counts[:offset]:
-                elapsed, rate, signature, log = sample(count, count, f"measured{index+1}")
+                elapsed, rate, signature, log, duration, before, after = sample(
+                    count, count, f"measured{index+1}")
                 problem = settings[count][2]
                 row = {
                     "Benchmark": benchmark.directory, "Class": base, "Mode": args.mode,
@@ -220,6 +249,7 @@ def collect(args, base, counts, cpus, settings, directory):
                     "Time_sec": elapsed, "Mops_total": rate, "NPB_class": problem.npb_class,
                     "Verification": "SUCCESSFUL" if problem.npb_class != "U" else "REFERENCE_MATCH",
                     "Worker_CPUs": ",".join(map(str, cpus[:count])), "Log": log,
+                    "Process_sec": duration, "Power_start": before, "Power_end": after,
                 }
                 writer.writerow(row)
                 output.flush()
@@ -253,7 +283,8 @@ def experiment(args, base, counts, groups):
     (directory / "logs").mkdir(parents=True)
     manifest = dict(id=experiment_id, started=timestamp(), status="running",
                     benchmark=benchmark.directory, base_class=base, mode=args.mode,
-                    host=platform.node(), cpu=cpu_model(), kernel=platform.release(),
+                    host=platform.node(), cpu=cpu_model(), cpu_vendor=cpu_vendor(),
+                    kernel=platform.release(),
                     os=platform.platform(), architecture=platform.machine(),
                     core_groups=groups, selected_cpus=cpus, core_counts=counts,
                     openmp_policy=OMP_POLICY, placement="one singleton place per selected CPU",
@@ -262,6 +293,9 @@ def experiment(args, base, counts, groups):
     print(f"{experiment_id} | {manifest['cpu']} | physical cores: {counts}\n{directory}", flush=True)
     try:
         kernels = packaged_kernels()
+        print("Checking packaged kernel..." if kernels else "Building benchmark...", flush=True)
+        if args.repetitions == 1:
+            print("Single sample per core count · preliminary timing only.", flush=True)
         tree = (packaged_tree(kernels, benchmark, base, directory, manifest) if kernels is not None
                 else build_tree(directory, benchmark, base, manifest))
         with tree as (working, build_input, params):
@@ -269,20 +303,48 @@ def experiment(args, base, counts, groups):
                                prebuilt=kernels is not None)
             rows = collect(args, base, counts, cpus, settings, directory)
         summaries = write_summary(directory, rows, args.mode)
+        manifest["power_sources"] = sorted({row[key] for row in rows
+                                            for key in ("Power_start", "Power_end")})
+        print("Power during measurements: " + ", ".join(manifest["power_sources"]))
+        if "battery" in manifest["power_sources"]:
+            print("Battery power detected. Repeat on AC for performance comparisons.")
         if args.legacy and args.mode == "strong":
             legacy_csv(directory, args.benchmark, base, summaries)
         manifest.update(status="complete", finished=timestamp())
-        print(f"{'Cores':>5}  {'Mean (s)':>12}  {'Speedup':>9}  {'Efficiency':>10}")
+        print(f"{'Cores':>5}  {'Mean (s)':>12}  {'Median (s)':>12}  {'CV':>7}  "
+              f"{'Speedup':>9}  {'Efficiency':>10}")
         for row in summaries:
             speedup = "-" if row["Speedup"] is None else f"{row['Speedup']:.2f}x"
-            print(f"{row['Threads']:5}  {row['Mean_Time_sec']:12.6f}  {speedup:>9}  "
-                  f"{row['Efficiency_pct']:9.1f}%")
+            cv = "-" if row["CV_pct"] is None else f"{row['CV_pct']:.1f}%"
+            print(f"{row['Threads']:5}  {row['Mean_Time_sec']:12.6f}  "
+                  f"{row['Median_Time_sec']:12.6f}  {cv:>7}  {speedup:>9}  "
+                  f"{row['Efficiency_pct']:9.1f}%  {row['Timing_warnings']}")
         print(f"Saved {directory / 'summary.csv'}")
     except (Exception, KeyboardInterrupt) as error:
         manifest.update(status="failed", finished=timestamp(), error=str(error) or "interrupted")
         raise
     finally:
         save_manifest(directory, manifest)
+    return directory
+
+
+@contextmanager
+def rtx_cpu_kernel(args, base, directory, manifest):
+    """Build or validate the same CPU binary for GPU setup and reference checks."""
+    benchmark = BENCHMARKS[args.benchmark]
+    cpus = [physical_cpus()[0][0]]
+    directory.mkdir()
+    kernels = packaged_kernels()
+    tree = (packaged_tree(kernels, benchmark, base, directory, manifest) if kernels
+            else build_tree(directory, benchmark, base, manifest))
+    with tree as (working, build_input, params):
+        command, cwd, problem = prepare(
+            working, build_input, params, args, base, [1], directory, manifest, bool(kernels))[1]
+
+        def invoke(label, *extra):
+            return execute([*command, *extra], cwd, cpus, directory / f"{label}.log")
+
+        yield problem, params, cwd, cpus, invoke
 
 
 def main():
@@ -291,14 +353,49 @@ def main():
     parser.add_argument("bench_class", metavar="CLASS", nargs="?", help="S, W, A, B (default), C")
     parser.add_argument("--mode", choices=("strong", "weak"), default="strong")
     parser.add_argument("--cores", help="physical core counts, e.g. 1,2,4 (default: all)")
-    parser.add_argument("--repetitions", type=int, help="measured samples per count (default: 3)")
-    parser.add_argument("--warmups", type=int, help="warm-ups per count (default: 1)")
+    parser.add_argument("--rtx", action="store_true",
+                        help="compute one standard workload on an NVIDIA RTX")
+    parser.add_argument("--gpu-device", type=int, help="Linux EGL device index for --rtx")
+    parser.add_argument("--require-cpu", choices=("intel", "amd"), type=str.lower,
+                        help="abort before building if the reported CPU vendor differs")
+    parser.add_argument("--research", action="store_true",
+                        help="default to one warm-up and three readings per core count")
+    parser.add_argument("--repetitions", type=int, help="measured samples per count (default: 1)")
+    parser.add_argument("--warmups", type=int, help="external warm-ups per count (default: 0)")
     history = Path.cwd() / "results" / "experiments" if packaged_kernels() is not None else HISTORY
-    parser.add_argument("--results-dir", type=Path, default=history, help="experiment history directory")
+    parser.add_argument("--results-dir", type=Path, help="experiment history directory")
     parser.add_argument("--list", action="store_true", help="list the ten most recent completed sweeps")
     parser.add_argument("--all", action="store_true", help="include archived experiments with --list")
+    parser.add_argument("--report", nargs="+", metavar="ID_OR_PATH",
+                        help="write an HTML report for one experiment or history, or compare two")
+    parser.add_argument("--output", type=Path, help="HTML report path (default: npb-report.html)")
+    parser.add_argument("--functional-check", action="store_true",
+                        help="label timing data collected for a compatibility check")
     parser.add_argument("--legacy", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.results_dir is None:
+        args.results_dir = history.with_name("rtx") if args.rtx else history
+    if args.rtx and (args.report or args.list or args.all or args.legacy
+                     or args.cores is not None or args.mode != "strong"):
+        parser.error("--rtx requires a standard workload without CPU scaling options")
+    if args.gpu_device is not None and (not args.rtx or os.name == "nt" or args.gpu_device < 0):
+        parser.error("--gpu-device requires --rtx and a nonnegative Linux EGL index")
+    if args.require_cpu and (args.report or args.list):
+        parser.error("--require-cpu requires a benchmark run")
+    if args.research and (args.report or args.list):
+        parser.error("--research requires a benchmark run")
+    if args.report:
+        if args.benchmark or args.list or args.all or len(args.report) > 2:
+            parser.error("--report takes one or two inputs without a benchmark or --list")
+        try:
+            output = args.output or Path("npb-report.html")
+            build_report(args.report, args.results_dir, output, args.functional_check)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Saved {output.resolve()}")
+        return
+    if args.output or args.functional_check:
+        parser.error("--output and --functional-check require --report")
     if args.list:
         if args.benchmark:
             parser.error("--list takes no benchmark")
@@ -316,15 +413,22 @@ def main():
         default_class = {"ep": "B", "cg": "A", "bt": "W"}[args.benchmark]
         classes = (args.bench_class or os.getenv("CLASS_LIST") or default_class).upper().split()
     else:
-        classes = [(args.bench_class or "B").upper()]
+        classes = [(args.bench_class or ("S" if args.rtx else "B")).upper()]
     if not classes or any(base not in CLASSES for base in classes):
         parser.error("choose a class from " + ", ".join(CLASSES))
     if args.repetitions is None:
-        args.repetitions = int(os.getenv("REPETITIONS", "3"))
+        args.repetitions = int(os.getenv("REPETITIONS", "3" if args.research else "1"))
     if args.warmups is None:
-        args.warmups = int(os.getenv("WARMUPS", "1"))
+        args.warmups = int(os.getenv("WARMUPS", "1" if args.research else "0"))
     if args.repetitions < 1 or args.warmups < 0:
         parser.error("repetitions must be positive and warmups nonnegative")
+    if args.require_cpu and args.require_cpu != (vendor := cpu_vendor()):
+        parser.error(f"expected {args.require_cpu} CPU, detected {vendor}")
+    if args.rtx:
+        from run_rtx import run
+
+        run(args, classes[0], rtx_cpu_kernel)
+        return
     groups = physical_cpus()
     counts = core_counts(args.cores or os.getenv("CORES_LIST"), len(groups))
     for base in classes:

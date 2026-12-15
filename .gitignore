@@ -1,6 +1,7 @@
 /bin/
 /dist/
 /results/
+/.venv-rtx/
 /*_class_*_physical_cores.csv
 /config/make.def
 /sys/setparams

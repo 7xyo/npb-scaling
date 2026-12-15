@@ -79,7 +79,8 @@ def cg_result(output, problem):
 
 
 def bt_problem(params, base, scale, threads):
-    target = (int(params["PROBLEM_SIZE"]) - 2)**3 * scale
+    base_dimension = int(params["PROBLEM_SIZE"])
+    target = (base_dimension - 2)**3 * scale
     lower = int(round(target ** (1/3)))
     if lower**3 > target:
         lower -= 1
@@ -90,7 +91,13 @@ def bt_problem(params, base, scale, threads):
         raise ValueError("BT grid exceeds its 32-bit volume counter")
     iterations = int(params["NITER_DEFAULT"])
     dimension = max(grid)
-    input_data = f"{iterations}\n{params['DT_DEFAULT']}\n" + " ".join(map(str, grid)) + "\n"
+    dt = params["DT_DEFAULT"]
+    if dimension > base_dimension:
+        # BT uses dt / h² in each direction, with h = 1 / (grid_points - 1).
+        # Preserve the largest such coefficient on the refined grid.
+        spacing_ratio = (base_dimension - 1) / (dimension - 1)
+        dt = repr(float(dt) * spacing_ratio**2)
+    input_data = f"{iterations}\n{dt}\n" + " ".join(map(str, grid)) + "\n"
     return Problem("x".join(map(str, grid)), "interior cell updates",
                    math.prod(interior) * iterations, iterations,
                    150 * 8 * (dimension + 2)**3 + threads * dimension * 12 * 8,
@@ -125,6 +132,15 @@ BENCHMARKS = {
 }
 
 
+def check_reference(signature, reference):
+    scalars, counts = signature
+    expected, expected_counts = reference
+    if (counts != expected_counts or len(scalars) != len(expected) or
+            not all(math.isclose(current, original, rel_tol=1e-8, abs_tol=1e-12)
+                    for current, original in zip(scalars, expected))):
+        raise ValueError("numerical result differs from the same-size one-thread reference")
+
+
 def validate_run(output, benchmark, problem, cpus, reference=None, reference_run=False):
     if reference_run and len(cpus) != 1:
         raise ValueError("reference must use one core")
@@ -147,12 +163,7 @@ def validate_run(output, benchmark, problem, cpus, reference=None, reference_run
         raise ValueError("benchmark reported a nonpositive elapsed time or rate")
     signature = benchmark.result(output, problem)
     if reference is not None:
-        scalars, counts = signature
-        expected, expected_counts = reference
-        if (counts != expected_counts or len(scalars) != len(expected) or
-                not all(math.isclose(current, original, rel_tol=1e-8, abs_tol=1e-12)
-                        for current, original in zip(scalars, expected))):
-            raise ValueError("numerical result differs from the same-size one-thread reference")
+        check_reference(signature, reference)
     elif actual_class == "U" and not reference_run:
         raise ValueError("custom workload requires a one-thread reference")
     return elapsed, rate, signature

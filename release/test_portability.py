@@ -1,10 +1,19 @@
+import io
+import os
 import struct
+import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from run_benchmark import prepare
-from scaling_host import windows_core_groups
+from run_benchmark import main, prepare
+from run_rtx import GROUPS, PAIRS_PER_DISPATCH, PARTIAL, compute, require_rtx
+from scaling_host import cpu_vendor, power_source, windows_core_groups
+from scaling_results import summarize_rows, timing_stats
+from scaling_workloads import bt_problem, bt_result, check_reference
 
 
 def core_record(mask, group=0):
@@ -12,6 +21,101 @@ def core_record(mask, group=0):
 
 
 class PortabilityTests(unittest.TestCase):
+    def test_cpu_vendor_guard_precedes_experiment(self):
+        with patch.object(sys, "argv", ["runner", "ep", "S", "--require-cpu", "intel"]), \
+                patch("run_benchmark.cpu_vendor", return_value="amd"), \
+                patch("run_benchmark.packaged_kernels", return_value=Path(".")), \
+                patch("run_benchmark.experiment") as run, redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit):
+                main()
+            self.assertIn("expected intel CPU, detected amd", errors.getvalue())
+            run.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "Linux sysfs and cpuinfo")
+    def test_intel_identity_and_battery(self):
+        with patch.object(Path, "read_text", return_value="vendor_id\t: GenuineIntel\n"):
+            self.assertEqual(cpu_vendor(), "intel")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(power_source(root), "unknown")
+            for name in ("Battery", "Mains"):
+                (root / name).mkdir()
+                (root / name / "type").write_text(name)
+            (root / "Battery/status").write_text("Discharging")
+            (root / "Mains/online").write_text("0")
+            self.assertEqual(power_source(root), "battery")
+            (root / "Mains/online").write_text("1")
+            self.assertEqual(power_source(root), "AC")
+
+    def test_variation_keeps_outliers_and_marks_singletons(self):
+        stats = timing_stats([1, 1, 4])
+        self.assertEqual((stats["Mean_Time_sec"], stats["Median_Time_sec"]), (2, 1))
+        self.assertAlmostEqual(stats["CV_pct"], 50 * 3**0.5)
+        self.assertIn("CV above", stats["Timing_warnings"])
+        self.assertIsNone(timing_stats([1])["CV_pct"])
+        self.assertIn("few", timing_stats([1])["Timing_warnings"])
+        self.assertFalse(timing_stats([1, 1, 1])["Timing_warnings"])
+        with self.assertRaisesRegex(ValueError, "contiguous"):
+            summarize_rows([dict(Threads=1, Repetition=i, Time_sec=1, Mops_total=2,
+                                 Verification="SUCCESSFUL") for i in (1, 3)], "strong")
+
+    def test_rtx_guard_and_numerical_match(self):
+        require_rtx("zink Vulkan 1.4(NVIDIA GeForce RTX 4050 Laptop GPU (NVK AD107))")
+        for wrong in ("llvmpipe", "AMD Radeon 760M", "NVIDIA GeForce GTX 1060"):
+            with self.assertRaises(ValueError):
+                require_rtx(wrong)
+        expected = ((1.0, 2.0), (5,) + (0,) * 9)
+        for wrong in (((1.0, 2.1), expected[1]), (expected[0], (4, 1) + (0,) * 8)):
+            with self.assertRaises(ValueError):
+                check_reference(wrong, expected)
+
+    def test_gpu_chunks_advance_the_random_stream(self):
+        offsets = []
+        shader = {"first_lane": SimpleNamespace(value=None)}
+        program = MagicMock()
+        program.__getitem__.side_effect = shader.__getitem__
+        program.run.side_effect = lambda groups: offsets.append(shader["first_lane"].value)
+        buffer = MagicMock()
+        buffer.read.return_value = PARTIAL.pack(1, -1, 3, *([0] * 11)) * GROUPS
+        context = MagicMock(error="GL_NO_ERROR")
+        _, (sums, bins) = compute(context, program, buffer, 2 * PAIRS_PER_DISPATCH)
+        self.assertEqual(offsets, [0, 32768])
+        self.assertEqual(sums, (2 * GROUPS, -2 * GROUPS))
+        self.assertEqual(bins, (6 * GROUPS,) + (0,) * 9)
+
+    def test_rtx_runs_through_the_public_launcher(self):
+        for name in ("ep", "cg", "bt"):
+            with self.subTest(name=name), patch.dict(os.environ, {}, clear=True), \
+                    patch.object(sys, "argv", ["runner", name, "--rtx", "--research"]), \
+                    patch("run_benchmark.packaged_kernels", return_value=Path(".")), \
+                    patch("run_rtx.run") as run:
+                main()
+                args, base, _ = run.call_args.args
+                self.assertEqual((args.benchmark, base, args.repetitions, args.warmups),
+                                 (name, "S", 3, 1))
+                self.assertEqual(args.results_dir.name, "rtx")
+
+    def test_bt_weak_time_step_uses_finest_grid_spacing(self):
+        params = {"PROBLEM_SIZE": "64", "NITER_DEFAULT": "200", "DT_DEFAULT": "0.0008"}
+        for threads in (1, 2, 6):
+            baseline = bt_problem(params, "A", 1, threads)
+            self.assertEqual(baseline.input_data, "200\n0.0008\n64 64 64\n")
+            self.assertEqual(baseline.npb_class, "A")
+        for scale, grid in ((2, "80 80 80"), (3, "91 91 92"), (6, "114 115 115")):
+            with self.subTest(scale=scale):
+                problem = bt_problem(params, "A", scale, scale)
+                steps, dt, shape = problem.input_data.splitlines()
+                self.assertEqual((steps, shape, problem.npb_class), ("200", grid, "U"))
+                finest = max(map(int, shape.split())) - 1
+                self.assertAlmostEqual(float(dt) * finest**2, 0.0008 * 63**2)
+                self.assertEqual(bt_problem(params, "A", scale, 1).input_data, problem.input_data)
+
+    def test_bt_rejects_nonfinite_reference_norms(self):
+        for invalid in ("-nan", "inf"):
+            output = f"RMS-norms of residual\n0 {invalid}\n1 1\n2 2\n3 3\n4 4\n"
+            with self.assertRaisesRegex(ValueError, "non-finite"):
+                bt_result(output, None)
+
     def test_windows_physical_cores_respect_the_process_mask(self):
         topology = (core_record(1 << 63) + core_record(0b10001) +
                     core_record(0b00100) + core_record(0b01010))

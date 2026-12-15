@@ -5,16 +5,18 @@ import argparse
 import shutil
 from pathlib import Path
 
-from build import KERNEL_SOURCES, ROOT, RUNNER_SOURCES
+from build import GPU_SHADERS, KERNEL_SOURCES, ROOT, RUNNER_SOURCES
 
 
 FILES = (
     ".gitignore",
     *KERNEL_SOURCES,
     *RUNNER_SOURCES,
+    *GPU_SHADERS,
     "BT/Makefile", "CG/Makefile", "EP/Makefile",
-    "common/wtime.c", "sys/Makefile", "sys/make.common", "config/make.def.gcc-openmp",
+    "sys/Makefile", "sys/make.common", "config/make.def.gcc-openmp",
     "release/build.py", "release/export.py", "release/smoke.py", "release/test_portability.py",
+    "release/requirements-build.txt",
     "release/NOTICE", "release/README.md", ".github/workflows/portable-release.yml",
 )
 

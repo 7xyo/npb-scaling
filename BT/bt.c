@@ -35,9 +35,7 @@
 #include "npb-C.h"
 #include <limits.h>
 #include <stdint.h>
-#ifdef NPB_PACKAGED
 #include "npb_runtime.h"
-#endif
 
 /* global variables */
 #include "header.h"
@@ -73,6 +71,38 @@ static void z_solve(void);
 static void z_backsubstitute(void);
 static void z_solve_cell(void);
 
+/* Transfer the unpadded field between the GPU launcher and the NPB setup
+ * and verifier. The timed solver uses a separate device buffer. */
+static void gpu_grid_io(int exporting)
+{
+#ifdef NPB_PACKAGED
+  double (*u)[odd][odd][5] = (void *)u_storage;
+  double (*forcing)[even][even][6] = (void *)forcing_storage;
+#endif
+  const char *path = "bt-solution.bin";
+  FILE *file = npb_file(path, exporting ? "wb" : "rb");
+  size_t width = (size_t)grid_points[2] * 5;
+  for (int i = 0; i < grid_points[0]; ++i) {
+    for (int j = 0; j < grid_points[1]; ++j) {
+      size_t count = exporting ? fwrite(u[i][j], sizeof(double), width, file)
+                               : fread(u[i][j], sizeof(double), width, file);
+      if (count != width) npb_file_error(path);
+    }
+  }
+  if ((!exporting && fgetc(file) != EOF) || ferror(file) || fclose(file) != 0)
+    npb_file_error(path);
+  if (exporting) {
+    path = "bt-forcing.bin";
+    file = npb_file(path, "wb");
+    for (int i = 0; i < grid_points[0]; ++i)
+      for (int j = 0; j < grid_points[1]; ++j)
+        for (int k = 0; k < grid_points[2]; ++k)
+          if (fwrite(forcing[i][j][k], sizeof(double), 5, file) != 5)
+            npb_file_error(path);
+    if (fclose(file) != 0) npb_file_error(path);
+  }
+}
+
 /*--------------------------------------------------------------------
       program BT
 c-------------------------------------------------------------------*/
@@ -86,6 +116,8 @@ int main(int argc, char **argv) {
   boolean verified;
   char class;
   FILE *fp;
+  int exporting = argc == 2 && strcmp(argv[1], "--export-grid") == 0;
+  int checking = argc == 2 && strcmp(argv[1], "--verify-grid") == 0;
 
 /*--------------------------------------------------------------------
 c      Root node reads input file (if it exists) else takes
@@ -128,7 +160,7 @@ c-------------------------------------------------------------------*/
   }
 
 #ifdef NPB_PACKAGED
-  allocate_fields();
+  allocate_fields(!exporting && !checking, !exporting);
 #else
   if (grid_points[0] > IMAX ||
       grid_points[1] > JMAX ||
@@ -142,8 +174,14 @@ c-------------------------------------------------------------------*/
   set_constants();
 
   initialize();
-  lhsinit();
+  if (!exporting && !checking) lhsinit();
   exact_rhs();
+  if (exporting || checking) {
+    gpu_grid_io(exporting);
+    if (exporting) return EXIT_SUCCESS;
+    verify(niter, &class, &verified);
+    return verified && class != 'U' ? EXIT_SUCCESS : EXIT_FAILURE;
+  }
 
 /*--------------------------------------------------------------------
 c      do one time step to touch all code, and reinitialize
@@ -2694,7 +2732,7 @@ c-------------------------------------------------------------------*/
   for (m = 0; m < 5; m++) {
     if (*class == 'U') {
       printf("          %2d%20.13e\n", m, xcr[m]);
-    } else if (xcrdif[m] > epsilon) {
+    } else if (!isfinite(xcrdif[m]) || xcrdif[m] > epsilon) {
       *verified = FALSE;
       printf(" FAILURE: %2d%20.13e%20.13e%20.13e\n",
 	     m, xcr[m], xcrref[m], xcrdif[m]);
@@ -2713,7 +2751,7 @@ c-------------------------------------------------------------------*/
   for (m = 0; m < 5; m++) {
     if (*class == 'U') {
       printf("          %2d%20.13e\n", m, xce[m]);
-    } else if (xcedif[m] > epsilon) {
+    } else if (!isfinite(xcedif[m]) || xcedif[m] > epsilon) {
       *verified = FALSE;
       printf(" FAILURE: %2d%20.13e%20.13e%20.13e\n",
 	     m, xce[m], xceref[m], xcedif[m]);

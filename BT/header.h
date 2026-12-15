@@ -55,7 +55,7 @@ static size_t even, odd;
 static double *us_storage, *vs_storage, *ws_storage, *qs_storage, *rho_i_storage, *square_storage, *forcing_storage, *u_storage, *rhs_storage, *lhs_storage, *fjac_storage, *njac_storage;
 static double *scratch_storage;
 
-static void allocate_fields(void)
+static void allocate_fields(int cpu_solve, int calculate_rhs)
 {
   extent = max(grid_points[0], max(grid_points[1], grid_points[2]));
   size_t side = (size_t)extent + 2;
@@ -66,18 +66,22 @@ static void allocate_fields(void)
   even = (size_t)extent / 2 * 2 + 1;
   odd = ((size_t)extent + 1) / 2 * 2 + 1;
 
-  us_storage = npb_array(even * even * even, sizeof(double), "us");
-  vs_storage = npb_array(even * even * even, sizeof(double), "vs");
-  ws_storage = npb_array(even * even * even, sizeof(double), "ws");
-  qs_storage = npb_array(even * even * even, sizeof(double), "qs");
-  rho_i_storage = npb_array(even * even * even, sizeof(double), "rho_i");
-  square_storage = npb_array(even * even * even, sizeof(double), "square");
   forcing_storage = npb_array(even * even * even * 6, sizeof(double), "forcing");
   u_storage = npb_array(odd * odd * odd * 5, sizeof(double), "u");
-  rhs_storage = npb_array(even * even * even * 5, sizeof(double), "rhs");
-  lhs_storage = npb_array(even * even * even * 3 * 5 * 5, sizeof(double), "lhs");
-  fjac_storage = npb_array(even * even * extent * 5 * 5, sizeof(double), "fjac");
-  njac_storage = npb_array(even * even * extent * 5 * 5, sizeof(double), "njac");
+  if (calculate_rhs) {
+    us_storage = npb_array(even * even * even, sizeof(double), "us");
+    vs_storage = npb_array(even * even * even, sizeof(double), "vs");
+    ws_storage = npb_array(even * even * even, sizeof(double), "ws");
+    qs_storage = npb_array(even * even * even, sizeof(double), "qs");
+    rho_i_storage = npb_array(even * even * even, sizeof(double), "rho_i");
+    square_storage = npb_array(even * even * even, sizeof(double), "square");
+    rhs_storage = npb_array(even * even * even * 5, sizeof(double), "rhs");
+  }
+  if (cpu_solve) {
+    lhs_storage = npb_array(even * even * even * 3 * 5 * 5, sizeof(double), "lhs");
+    fjac_storage = npb_array(even * even * extent * 5 * 5, sizeof(double), "fjac");
+    njac_storage = npb_array(even * even * extent * 5 * 5, sizeof(double), "njac");
+  }
   scratch_storage = npb_array(omp_get_max_threads(),
                               (size_t)extent * 12 * sizeof(double), "BT scratch");
 }
