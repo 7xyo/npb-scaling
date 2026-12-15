@@ -73,7 +73,8 @@ summary { cursor: pointer; }
   <h2>Measurements</h2>
   <div class="table-wrap">
     <table>
-      <caption>Means across measured samples. SD is the sample standard deviation of elapsed time.</caption>
+      <caption>SD is the sample standard deviation. CV is SD divided by mean time.
+      Warnings flag fewer than three samples or CV above 5%. All readings are kept.</caption>
       <thead id="columns"></thead>
       <tbody id="rows"></tbody>
     </table>
@@ -103,7 +104,8 @@ const corePicker = byId('cores');
 const canvas = byId('plot');
 const context = canvas.getContext('2d');
 const metrics = {
-  Mean_Time_sec: ['Elapsed time (s)', 's'],
+  Mean_Time_sec: ['Mean time (s)', 's'],
+  Median_Time_sec: ['Median time (s)', 's'],
   Speedup: ['Strong-scaling speedup (×)', '×'],
   Efficiency_pct: ['Efficiency (%)', '%'],
   Mean_Mops_total: ['Throughput (Mop/s)', 'Mop/s']
@@ -126,7 +128,7 @@ const comparison = report.cases[0].series.length === 2;
 byId('intro').textContent = comparison
   ? 'Compare matching benchmark workloads at the same core counts.'
   : 'Explore verified benchmark measurements across core counts.';
-byId('notice').textContent = report.functional
+const notice = report.functional
   ? 'Compatibility check. These runs are for validating the program. Use controlled native runs to compare operating-system performance.'
   : 'Timings reflect each recorded environment. Use the same hardware, power settings and repeat counts for a controlled operating-system comparison.';
 byId('skipped').hidden = report.omitted.length === 0;
@@ -135,6 +137,11 @@ report.cases.forEach((item, index) => option(scenario, index, item.name));
 
 function renderCase() {
   const item = activeCase();
+  const battery = item.series.some(run => run.power.includes('battery'));
+  const warnings = item.series.some(run => run.summary.some(row => row.Timing_warnings));
+  byId('notice').textContent = notice
+    + (battery ? ' Battery power detected. Repeat on AC for performance comparisons.' : '')
+    + (warnings ? ' Check the timing warnings in Measurements before interpreting speedup.' : '');
   const previousMetric = metric.value;
   metric.replaceChildren();
   for (const [key, [title]] of Object.entries(metrics)) {
@@ -153,13 +160,15 @@ function renderCase() {
     add(detail, 'strong', run.system);
     add(detail, 'div', [run.cpu, run.architecture, run.version, run.compiler].filter(Boolean).join(' · '));
     const protocol = run.warmups == null ? '' : ' · ' + run.warmups + ' warm-up(s) per core count';
-    add(detail, 'div', run.id + ' · ' + run.finished + protocol);
+    const power = run.power.length ? ' · Power ' + run.power.join(' / ') : '';
+    add(detail, 'div', run.id + ' · ' + run.finished + protocol + power);
   });
   const head = byId('columns');
   const body = byId('rows');
   head.replaceChildren();
   body.replaceChildren();
-  const headers = ['Source', 'Cores', 'Problem size', 'Samples', 'Elapsed (s)', 'SD (s)', 'Mop/s'];
+  const headers = ['Source', 'Cores', 'Problem size', 'Samples', 'Mean (s)', 'Median (s)',
+                   'SD (s)', 'CV (%)', 'Timing warnings', 'Mop/s'];
   if (item.mode === 'strong') headers.push('Speedup');
   headers.push('Efficiency');
   if (comparison) headers.push('Elapsed vs source 1');
@@ -172,7 +181,8 @@ function renderCase() {
       const row = add(body, 'tr', '');
       add(row, 'th', label(run, index)).scope = 'row';
       const values = [count, item.sizes[point], sample.Runs, number(sample.Mean_Time_sec),
-                      number(sample.Std_Time_sec), number(sample.Mean_Mops_total)];
+                      number(sample.Median_Time_sec), number(sample.Std_Time_sec),
+                      number(sample.CV_pct), sample.Timing_warnings || '—', number(sample.Mean_Mops_total)];
       if (item.mode === 'strong') values.push(number(sample.Speedup) + '×');
       values.push(number(sample.Efficiency_pct) + '%');
       if (comparison) values.push(number(sample.Mean_Time_sec / baseline) + '×');

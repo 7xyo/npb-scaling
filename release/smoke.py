@@ -4,20 +4,24 @@
 import argparse
 import csv
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 
-def verify(command, additional_ep=False):
+def verify(command, additional_ep=False, all_cores=False, require_cpu=None):
     with tempfile.TemporaryDirectory(prefix="NPB smoke test ") as temp:
         cwd = Path(temp)
         history = cwd / "results" / "experiments"
         common = ["--repetitions", "1", "--warmups", "0"]
+        if require_cpu:
+            common.extend(["--require-cpu", require_cpu])
+        selection = [] if all_cores else ["--cores", "1,2"]
         for name in ("ep", "cg", "bt"):
             for mode in ("strong", "weak"):
-                subprocess.run([*command, name, "S", "--mode", mode, "--cores", "1,2", *common],
-                               cwd=cwd, check=True, timeout=120)
+                subprocess.run([*command, name, "S", "--mode", mode, *selection, *common],
+                               cwd=cwd, check=True, timeout=600 if all_cores else 120)
         expected_experiments = 6
         if additional_ep:
             subprocess.run([*command, "ep", "S", "--mode", "weak", "--cores", "1,3", *common],
@@ -31,6 +35,10 @@ def verify(command, additional_ep=False):
             record = json.loads(path.read_text(encoding="utf-8"))
             if record["status"] != "complete" or not record.get("binary_sha256"):
                 raise ValueError(f"invalid packaged experiment: {path}")
+            if require_cpu and record["cpu_vendor"] != require_cpu:
+                raise ValueError(f"unexpected CPU vendor: {path}")
+            if all_cores and record["core_counts"] != list(range(1, len(record["core_groups"]) + 1)):
+                raise ValueError(f"incomplete physical-core sweep: {path}")
             with path.with_name("raw.csv").open(newline="") as stream:
                 rows = list(csv.DictReader(stream))
             with path.with_name("summary.csv").open(newline="") as stream:
@@ -42,8 +50,7 @@ def verify(command, additional_ep=False):
                 count = int(row["Threads"])
                 expected_cpus = ",".join(map(str, record["selected_cpus"][:count]))
                 custom = record["mode"] == "weak" and count != 1 and (
-                    row["Benchmark"] != "EP" or count == 3
-                )
+                    row["Benchmark"] != "EP" or count not in (2, 16, 64, 256))
                 status = "REFERENCE_MATCH" if custom else "SUCCESSFUL"
                 if row["Worker_CPUs"] != expected_cpus or row["Verification"] != status:
                     raise ValueError(f"wrong worker placement or verification: {row}")
@@ -64,7 +71,8 @@ def verify(command, additional_ep=False):
         if len(report["cases"]) != 6 or report["omitted"] or not report["functional"]:
             raise ValueError("the HTML comparison is incomplete")
         for case in report["cases"]:
-            if case["counts"] != [1, 2] and not (additional_ep and case["name"] == "EP S · weak"):
+            if not all_cores and case["counts"] != [1, 2] and not (
+                    additional_ep and case["name"] == "EP S · weak"):
                 raise ValueError(f"unexpected report core counts: {case['name']}")
             if len(case["series"]) != 2 or case["series"][0] != case["series"][1]:
                 raise ValueError(f"unexpected report comparison: {case['name']}")
@@ -74,9 +82,40 @@ def verify(command, additional_ep=False):
             raise ValueError(f"unexpected invalid-core result: {bad}")
 
 
+def verify_rtx(command):
+    with tempfile.TemporaryDirectory(prefix="NPB RTX test ") as temp:
+        history = Path(temp) / "rtx"
+        for name, scalar_count, bin_count in (("ep", 2, 10), ("cg", 2, 1), ("bt", 10, 0)):
+            subprocess.run([*command, name, "S", "--rtx", "--research", "--results-dir", history],
+                           cwd=temp, check=True, timeout=180)
+            records = list(history.glob(f"*-{name}-S-rtx-*/rtx.json"))
+            if len(records) != 1:
+                raise ValueError(f"expected one RTX record for {name}")
+            record = json.loads(records[0].read_text(encoding="utf-8"))
+            if (record["status"] != "complete"
+                    or not re.search(r"\bNVIDIA\b.*\bRTX\b", record["renderer"], re.I)
+                    or record["benchmark"] != name.upper()
+                    or record["summary"]["Runs"] != 3
+                    or [s["phase"] for s in record["samples"]] != ["warmup"] + ["measured"] * 3
+                    or any(s["verification"] != "REFERENCE_MATCH"
+                           or len(s["values"]) != scalar_count or len(s["counts"]) != bin_count
+                           for s in record["samples"])):
+                raise ValueError(f"invalid RTX record: {records[0]}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ep-three-cores", action="store_true")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--ep-three-cores", action="store_true")
+    selection.add_argument("--all-cores", action="store_true",
+                           help="test all available counts on a small host, including weak references")
+    selection.add_argument("--rtx", action="store_true", help="test all three kernels on an NVIDIA RTX")
+    parser.add_argument("--require-cpu", choices=("intel", "amd"))
     parser.add_argument("command", nargs="+", help="absolute launcher path, or Python and runner paths")
     arguments = parser.parse_args()
-    verify(arguments.command, arguments.ep_three_cores)
+    if arguments.rtx:
+        if arguments.require_cpu:
+            parser.error("--require-cpu applies to the CPU smoke test")
+        verify_rtx(arguments.command)
+    else:
+        verify(arguments.command, arguments.ep_three_cores, arguments.all_cores, arguments.require_cpu)

@@ -7,6 +7,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+static inline void npb_file_error(const char *path)
+{
+    fprintf(stderr, "Cannot read or write benchmark data: %s\n", path);
+    exit(EXIT_FAILURE);
+}
+
+static inline FILE *npb_file(const char *path, const char *mode)
+{
+    FILE *file = fopen(path, mode);
+    if (!file) npb_file_error(path);
+    return file;
+}
+
 static inline int npb_size_arg(int argc, char **argv, const char *option,
                                int default_size, int minimum, int maximum)
 {

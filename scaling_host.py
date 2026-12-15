@@ -64,6 +64,43 @@ def memory_budget():
     return int(0.8 * min(limits))
 
 
+def cpu_vendor():
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                vendor = winreg.QueryValueEx(key, "VendorIdentifier")[0]
+        except OSError:
+            return "unknown"
+    else:
+        vendor = next((line.partition(":")[2].strip() for line in
+                       Path("/proc/cpuinfo").read_text().splitlines()
+                       if line.startswith("vendor_id")), "")
+    return {"GenuineIntel": "intel", "AuthenticAMD": "amd"}.get(vendor, "unknown")
+
+
+def power_source(root=Path("/sys/class/power_supply")):
+    """Return only a power source we can identify from the OS."""
+    if os.name == "nt":
+        import ctypes as c
+        status = (c.c_ubyte * 12)()  # SYSTEM_POWER_STATUS starts with ACLineStatus.
+        if c.windll.kernel32.GetSystemPowerStatus(status):
+            return {0: "battery", 1: "AC"}.get(status[0], "unknown")
+        return "unknown"
+    try:
+        supplies = [(path, (path / "type").read_text().strip()) for path in root.iterdir()]
+        if any(kind in ("Mains", "USB", "USB_C", "USB_PD") and
+               (path / "online").read_text().strip() == "1" for path, kind in supplies):
+            return "AC"
+        if any(kind == "Battery" and (path / "status").read_text().strip() == "Discharging"
+               for path, kind in supplies):
+            return "battery"
+    except OSError:
+        pass
+    return "unknown"
+
+
 def cpu_model():
     if os.name == "nt":
         import winreg

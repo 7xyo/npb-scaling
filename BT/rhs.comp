@@ -1,0 +1,55 @@
+// Calculate the three directional fluxes and fourth-order dissipation in
+// compute_rhs() from bt.c. One invocation updates one interior cell.
+void main() {
+    int id = first + int(gl_GlobalInvocationID.x);
+    ivec3 p = ivec3(id / (grid.y * grid.z), id / grid.z % grid.y, id % grid.z);
+    if (any(lessThanEqual(p, ivec3(0))) || any(greaterThanEqual(p, grid - 1))) return;
+    int cell = 5 * id;
+    int strides[3] = int[3](grid.y * grid.z * 5, grid.z * 5, 5);
+    double residual[5];
+    for (int m = 0; m < 5; ++m) residual[m] = forcing[cell + m];
+    for (int axis = 0; axis < 3; ++axis) {
+        int stride = strides[axis];
+        int lo = cell - stride, hi = cell + stride;
+        int normal = axis + 1;
+        double inv_lo = 1.0LF / u[lo], inv_mid = 1.0LF / u[cell], inv_hi = 1.0LF / u[hi];
+        dvec3 vlo = dvec3(u[lo+1], u[lo+2], u[lo+3]) * inv_lo;
+        dvec3 vmid = dvec3(u[cell+1], u[cell+2], u[cell+3]) * inv_mid;
+        dvec3 vhi = dvec3(u[hi+1], u[hi+2], u[hi+3]) * inv_hi;
+        double square_lo = 0.5LF * dot(vlo, vlo);
+        double square_mid = 0.5LF * dot(vmid, vmid);
+        double square_hi = 0.5LF * dot(vhi, vhi);
+        double inv_h = double(grid[axis] - 1);
+        double central = 0.5LF * inv_h;
+        double diff = diffusion(axis) * inv_h * inv_h;
+        double visc = VISCOSITY * inv_h * inv_h;
+        for (int m = 0; m < 5; ++m)
+            residual[m] += diff * (u[hi+m] - 2.0LF*u[cell+m] + u[lo+m]);
+        residual[0] -= central * (u[hi+normal] - u[lo+normal]);
+        for (int m = 1; m <= 3; ++m) {
+            double flux = u[hi+m] * vhi[axis] - u[lo+m] * vlo[axis];
+            if (m == normal)
+                flux += C2 * (u[hi+4] - square_hi*u[hi] - u[lo+4] + square_lo*u[lo]);
+            double factor = m == normal ? CON43 : 1.0LF;
+            residual[m] += visc * factor * (vhi[m-1] - 2.0LF*vmid[m-1] + vlo[m-1])
+                         - central * flux;
+        }
+        residual[4] += visc * (
+            (1.0LF-C1C5) * (square_hi - 2.0LF*square_mid + square_lo) +
+            (vhi[axis]*vhi[axis] - 2.0LF*vmid[axis]*vmid[axis] + vlo[axis]*vlo[axis]) / 6.0LF +
+            C1C5 * (u[hi+4]*inv_hi - 2.0LF*u[cell+4]*inv_mid + u[lo+4]*inv_lo))
+            - central * ((C1*u[hi+4] - C2*square_hi*u[hi]) * vhi[axis]
+                        - (C1*u[lo+4] - C2*square_lo*u[lo]) * vlo[axis]);
+        int at = p[axis], end = grid[axis] - 1;
+        for (int m = 0; m < 5; ++m) {
+            // The stencil drops samples outside the interior near each boundary.
+            double diss = (at == 1 || at == end - 1 ? 5.0LF : 6.0LF) * u[cell+m];
+            if (at > 2) diss += u[lo-stride+m];
+            if (at > 1) diss -= 4.0LF * u[lo+m];
+            if (at < end - 1) diss -= 4.0LF * u[hi+m];
+            if (at < end - 2) diss += u[hi+stride+m];
+            residual[m] -= 0.25LF * diss;
+        }
+    }
+    for (int m = 0; m < 5; ++m) rhs[cell+m] = dt * residual[m];
+}

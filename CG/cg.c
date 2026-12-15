@@ -46,9 +46,9 @@ c---------------------------------------------------------------------
 
 #include "npb-C.h"
 #include "npbparams.h"
+#include "npb_runtime.h"
 #ifdef NPB_PACKAGED
 #include <limits.h>
-#include "npb_runtime.h"
 #endif
 
 #define	NZ	NA*(NONZER+1)*(NONZER+1)+NA*(NONZER+2)
@@ -134,6 +134,8 @@ int main(int argc, char **argv) {
     char class;
     boolean verified;
     double zeta_verify_value, epsilon;
+    int export_matrix = argc > 1 && strcmp(argv[argc - 1], "--export-matrix") == 0;
+    if (export_matrix) --argc;
 
 #ifdef NPB_PACKAGED
     const int entries_per_row = (NONZER + 1) * (NONZER + 1) + NONZER + 2;
@@ -203,6 +205,20 @@ c-------------------------------------------------------------------*/
 	  firstrow, lastrow, firstcol, lastcol, 
 	  RCOND, arow, acol, aelt, v, iv, SHIFT);
     printf(" Matrix nonzeros = %d\n", rowstr[rows + 1] - rowstr[1]);
+
+    if (export_matrix) {
+        /* Host setup for the GPU uses this exact one-based CSR matrix. */
+        const char *path = "cg-matrix.bin";
+        uint32_t counts[] = {(uint32_t)rows, (uint32_t)(rowstr[rows + 1] - rowstr[1])};
+        FILE *file = npb_file(path, "wb");
+        if (fwrite(counts, sizeof *counts, 2, file) != 2 ||
+            fwrite(rowstr + 1, sizeof *rowstr, rows + 1, file) != (size_t)rows + 1 ||
+            fwrite(colidx + rowstr[1], sizeof *colidx, counts[1], file) != counts[1] ||
+            fwrite(a + rowstr[1], sizeof *a, counts[1], file) != counts[1] ||
+            fclose(file) != 0)
+            npb_file_error(path);
+        return EXIT_SUCCESS;
+    }
     
 /*---------------------------------------------------------------------
 c  Note: as a result of the above call to makea:

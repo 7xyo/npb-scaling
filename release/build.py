@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import os
 import platform
@@ -31,10 +32,11 @@ PARAMETERS = {
 KERNEL_SOURCES = (
     "EP/ep.c", "CG/cg.c", "BT/bt.c", "BT/header.h", "sys/setparams.c",
     "common/npb-C.h", "common/npb_runtime.h", "common/c_randdp.c",
-    "common/c_timers.c", "common/c_print_results.c", "common/wtime.h", "common/wtime_openmp.c",
+    "common/c_timers.c", "common/c_print_results.c", "common/wtime.h", "common/wtime.c",
 )
 RUNNER_SOURCES = ("run_benchmark.py", "scaling_host.py", "scaling_results.py", "scaling_workloads.py",
-                  "scaling_report.py", "scaling_report_page.py")
+                  "scaling_report.py", "scaling_report_page.py", "run_rtx.py", "rtx_solvers.py")
+GPU_SHADERS = ("EP/ep.comp", "CG/cg.comp", "BT/grid.glsl", "BT/rhs.comp", "BT/solve.comp", "BT/add.comp")
 
 
 def sha256(path):
@@ -43,7 +45,8 @@ def sha256(path):
 
 def build_kernels(compiler, version, output):
     output.mkdir()
-    compiler_version = subprocess.check_output([compiler, "--version"], text=True).strip()
+    # Clang's later InstalledDir line can disclose a private build path.
+    compiler_version = subprocess.check_output([compiler, "--version"], text=True).splitlines()[0]
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
                               text=True).stdout.strip() if shutil.which("git") else ""
     metadata = {
@@ -51,7 +54,8 @@ def build_kernels(compiler, version, output):
         "compiler": compiler_version,
         "compiler_flags": list(FLAGS),
         "source_revision": revision or None,
-        "source_sha256": {name: sha256(ROOT / name) for name in (*KERNEL_SOURCES, *RUNNER_SOURCES)},
+        "source_sha256": {name: sha256(ROOT / name)
+                          for name in (*KERNEL_SOURCES, *RUNNER_SOURCES, *GPU_SHADERS)},
         "kernels": {},
     }
     with tempfile.TemporaryDirectory(prefix="npb-native-") as temp:
@@ -66,7 +70,7 @@ def build_kernels(compiler, version, output):
         subprocess.run([compiler, "-std=gnu11", ROOT / "sys/setparams.c", "-o", setparams],
                        check=True)
         common = ROOT / "common"
-        shared = [common / name for name in ("c_timers.c", "c_print_results.c", "wtime_openmp.c")]
+        shared = [common / name for name in ("c_timers.c", "c_print_results.c", "wtime.c")]
         for benchmark, keys in PARAMETERS.items():
             name = benchmark.lower()
             for bench_class in CLASSES:
@@ -150,6 +154,13 @@ def bundle_python_license(licenses):
     raise ValueError("could not find the license for the bundled Python interpreter")
 
 
+def bundle_graphics_licenses(licenses):
+    for name in ("moderngl", "glcontext"):
+        distribution = importlib.metadata.distribution(name)
+        notice = next(path for path in distribution.files if path.name == "LICENSE")
+        shutil.copy2(distribution.locate_file(notice), licenses / f"{name}.txt")
+
+
 def archive_bundle(bundle, archive):
     if WINDOWS:
         with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as package:
@@ -180,14 +191,21 @@ def main():
     if args.kernels_only:
         build_kernels(compiler, args.version, output)
         return
+    try:
+        importlib.metadata.version("moderngl")
+        importlib.metadata.version("glcontext")
+    except importlib.metadata.PackageNotFoundError:
+        parser.error("install the packages in release/requirements-build.txt")
 
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="npb-package-") as temp:
         scratch = Path(temp)
+        shader_data = [f"--add-data={ROOT / name}:{Path(name).parent}" for name in GPU_SHADERS]
         subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir",
                         "--name", "npb-scaling", "--distpath", scratch / "dist",
                         "--workpath", scratch / "work", "--specpath", scratch,
-                        ROOT / "run_benchmark.py"], cwd=scratch, check=True)
+                        "--collect-submodules", "glcontext", *shader_data,
+                        ROOT / "run_benchmark.py"], cwd=ROOT, check=True)
         bundle = scratch / "dist" / "npb-scaling"
         kernels = bundle / "kernels"
         build_kernels(compiler, args.version, kernels)
@@ -195,6 +213,7 @@ def main():
         licenses.mkdir()
         bundle_native_runtime(compiler, kernels, licenses)
         bundle_python_license(licenses)
+        bundle_graphics_licenses(licenses)
         shutil.copy2(ROOT / "release/NOTICE", licenses / "NPB.txt")
         shutil.copy2(ROOT / "release/README.md", bundle / "README.md")
         extension = "zip" if WINDOWS else "tar.gz"

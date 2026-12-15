@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+import math
 import re
 from base64 import b64encode
 from pathlib import Path
@@ -30,6 +31,15 @@ def read_experiment(manifest, path):
         if (row["Benchmark"], row["Class"], row["Mode"]) != (benchmark, base, mode):
             raise ValueError("raw measurements do not match the experiment")
         count = int(row["Threads"])
+        if "selected_cpus" in manifest:
+            cpus = manifest["selected_cpus"][:count]
+            if (len(set(cpus)) != count or
+                    row["Worker_CPUs"] != ",".join(map(str, cpus))):
+                raise ValueError(f"worker CPUs differ from the recorded placement at {count} cores")
+        if "Process_sec" in row:
+            duration = float(row["Process_sec"])
+            if not math.isfinite(duration) or duration <= 0 or float(row["Time_sec"]) > duration + 0.001:
+                raise ValueError(f"invalid process duration at {count} cores")
         problem = manifest["workloads"][str(count)]
         signature = (problem["size"], problem["iterations"], problem["unit"],
                      problem["units"], problem["npb_class"])
@@ -58,6 +68,7 @@ def read_experiment(manifest, path):
         "compiler": (manifest.get("compiler") or "").split("\n")[0],
         "version": manifest.get("version"),
         "warmups": manifest.get("warmups"),
+        "power": manifest.get("power_sources", []),
         "summary": summary, "workloads": workloads,
     }
 

@@ -1,0 +1,98 @@
+// Conjugate gradient and inverse iteration from cg.c, using the same CSR matrix.
+#version 430
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer RowOffsets { int row_offsets[]; };
+layout(std430, binding = 1) readonly buffer ColumnIndices { int columns[]; };
+layout(std430, binding = 2) readonly buffer MatrixValues { double coefficients[]; };
+struct RowVectors { double x, z, p, q, r; };
+layout(std430, binding = 3) buffer Vectors { RowVectors vectors[]; };
+layout(std430, binding = 4) buffer PartialSums { dvec4 partial[]; };
+layout(std430, binding = 5) buffer Scalars {
+    double rho, alpha, beta, zeta, rnorm, inverse_norm;
+};
+uniform uint rows, group_count;
+uniform int stage;
+uniform double shift;
+
+const int RESET = 0, INIT = 1, SPARSE_PRODUCT = 2, UPDATE_RESIDUAL = 3;
+const int UPDATE_DIRECTION = 4, FINAL_PRODUCTS = 5, NORMALIZE = 6;
+const int STORE_RHO = 7, STORE_ALPHA = 8, STORE_BETA = 9, STORE_RESULT = 10;
+shared dvec4 sums[64];
+
+dvec4 group_sum(dvec4 contribution) {
+    uint lane = gl_LocalInvocationIndex;
+    sums[lane] = contribution;
+    barrier();
+    for (uint stride = 32u; stride > 0u; stride /= 2u) {
+        if (lane < stride) sums[lane] += sums[lane + stride];
+        barrier();
+    }
+    return sums[0];
+}
+
+void finish_reduction() {
+    dvec4 subtotal = dvec4(0.0LF);
+    for (uint i = gl_LocalInvocationIndex; i < group_count; i += 64u)
+        subtotal += partial[i];
+    dvec4 total = group_sum(subtotal);
+    if (gl_LocalInvocationIndex != 0u) return;
+    if (stage == STORE_RHO) rho = total.x;
+    else if (stage == STORE_ALPHA) alpha = rho / total.x;
+    else if (stage == STORE_BETA) {
+        beta = total.x / rho;
+        rho = total.x;
+    } else {
+        rnorm = sqrt(total.x);
+        zeta = shift + 1.0LF / total.y;
+        inverse_norm = 1.0LF / sqrt(total.z);
+    }
+}
+
+void main() {
+    if (stage >= STORE_RHO) {
+        finish_reduction();
+        return;
+    }
+    uint row = gl_GlobalInvocationID.x;
+    dvec4 terms = dvec4(0.0LF);
+    if (row < rows) {
+        if (stage == RESET) vectors[row].x = 1.0LF;
+        else if (stage == INIT) {
+            double x = vectors[row].x;
+            vectors[row].r = x;
+            vectors[row].p = x;
+            vectors[row].z = 0.0LF;
+            terms.x = x * x;
+        } else if (stage == SPARSE_PRODUCT || stage == FINAL_PRODUCTS) {
+            double product = 0.0LF;
+            for (int k = row_offsets[row] - 1; k < row_offsets[row + 1u] - 1; ++k) {
+                int column = columns[k] - 1;
+                double v = stage == SPARSE_PRODUCT ? vectors[column].p : vectors[column].z;
+                product += coefficients[k] * v;
+            }
+            if (stage == SPARSE_PRODUCT) {
+                vectors[row].q = product;
+                terms.x = vectors[row].p * product;
+            } else {
+                double x = vectors[row].x, z = vectors[row].z;
+                double error = x - product;
+                terms.xyz = dvec3(error * error, x * z, z * z);
+            }
+        } else if (stage == UPDATE_RESIDUAL) {
+            vectors[row].z += alpha * vectors[row].p;
+            double residual = vectors[row].r - alpha * vectors[row].q;
+            vectors[row].r = residual;
+            terms.x = residual * residual;
+        } else if (stage == UPDATE_DIRECTION) {
+            vectors[row].p = vectors[row].r + beta * vectors[row].p;
+        } else if (stage == NORMALIZE) {
+            vectors[row].x = inverse_norm * vectors[row].z;
+        }
+    }
+    if (stage == INIT || stage == SPARSE_PRODUCT || stage == UPDATE_RESIDUAL ||
+        stage == FINAL_PRODUCTS) {
+        dvec4 total = group_sum(terms);
+        if (gl_LocalInvocationIndex == 0u) partial[gl_WorkGroupID.x] = total;
+    }
+}
