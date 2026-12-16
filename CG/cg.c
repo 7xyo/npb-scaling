@@ -423,7 +423,6 @@ c  Floaging point arrays here are named as in NPB1 spec discussion of
 c  CG algorithm
 c---------------------------------------------------------------------*/
 {
-    static int callcount = 0;
     double d, sum, rho, rho0, alpha, beta;
     int i, j, k;
     int cgit, cgitmax = 25;
@@ -597,7 +596,6 @@ c-------------------------------------------------------------------*/
 	for (j = 1; j <= lastcol-firstcol+1; j++) {
             p[j] = r[j] + beta*p[j];
 	}
-    callcount++;
     } /* end omp parallel */
     } /* end of do cgit=1,cgitmax */
 
@@ -608,9 +606,9 @@ c  The partition submatrix-vector multiply
 c---------------------------------------------------------------------*/
     sum = 0.0;
     
-#pragma omp parallel default(shared) private(j,d) shared(sum)
+#pragma omp parallel default(shared) private(j,k,d) shared(sum)
 {
-#pragma omp for //private(d, k)
+#pragma omp for
     for (j = 1; j <= lastrow-firstrow+1; j++) {
 	d = 0.0;
 	for (k = rowstr[j]; k <= rowstr[j+1]-1; k++) {

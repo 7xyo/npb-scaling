@@ -4,10 +4,56 @@
 import argparse
 import csv
 import json
+import math
 import re
 import subprocess
 import tempfile
 from pathlib import Path
+
+
+def _cg_trace(log, iterations):
+    text = log.read_text()
+    table = text.partition("||r||")[2].partition("Benchmark completed")[0]
+    lines = table.strip().splitlines()[1:]  # Skip the rest of the column header.
+    if not lines or len(lines) != iterations:
+        raise ValueError(f"expected {iterations} CG iterations in {log}")
+    trace = []
+    for index, line in enumerate(lines, 1):
+        number, residual, zeta = line.split()
+        norm, value = float(residual), float(zeta)
+        if int(number) != index or not math.isfinite(norm) or norm < 0 or not math.isfinite(value):
+            raise ValueError(f"invalid CG iteration {index} in {log}")
+        trace.append((norm, value))
+
+    # The full-precision summary prints the same two values in reverse order.
+    result, = re.findall(r"^[ \t]*CG result = (.*)$", text, re.M)
+    zeta, residual = map(float, result.split())
+    last_norm, last_zeta = trace[-1]
+    if not (math.isclose(residual, last_norm, rel_tol=1e-12)
+            and math.isclose(zeta, last_zeta, rel_tol=1e-12)):
+        raise ValueError(f"CG result differs from the last iteration in {log}")
+    return trace
+
+
+def _verify_cg(directory, rows, mode):
+    # Strong runs share one workload. Each weak run has its own same-size reference.
+    if mode == "strong":
+        baseline, = (row for row in rows if int(row["Threads"]) == 1)
+        reference = _cg_trace(directory / baseline["Log"], int(baseline["Iterations"]))
+    for row in rows:
+        count = int(row["Threads"])
+        iterations = int(row["Iterations"])
+        if mode == "weak":
+            reference = _cg_trace(directory / "logs" / f"reference_p{count}.log", iterations)
+        elif count == 1:
+            continue
+        log = directory / row["Log"]
+        trace = _cg_trace(log, iterations)
+        for index, (actual, expected) in enumerate(zip(trace, reference, strict=True), 1):
+            for name, value, target in zip(("residual", "zeta"), actual, expected):
+                if not math.isclose(value, target, rel_tol=1e-10, abs_tol=1e-12):
+                    raise ValueError(f"CG {mode} {count} core(s), iteration {index}: "
+                                     f"{name} {value} differs from one-core {target} in {log}")
 
 
 def verify(command, additional_ep=False, all_cores=False, require_cpu=None):
@@ -58,6 +104,8 @@ def verify(command, additional_ep=False, all_cores=False, require_cpu=None):
                     raise ValueError(f"missing run log: {row}")
             if record["mode"] == "weak" and len(list(path.parent.glob("logs/reference*.log"))) != count_total:
                 raise ValueError(f"missing one-core reference runs: {path}")
+            if record["benchmark"] == "CG":
+                _verify_cg(path.parent, rows, record["mode"])
 
         listed = subprocess.check_output([*command, "--list"], cwd=cwd, text=True, timeout=30)
         if any(path.parent.name not in listed for path in manifests):

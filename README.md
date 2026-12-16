@@ -90,4 +90,4 @@ python release/smoke.py --all-cores --require-cpu intel PATH_TO_EXECUTABLE
 python release/smoke.py --rtx PATH_TO_EXECUTABLE
 ```
 
-The first command checks all three benchmarks in both modes. Add `--ep-three-cores` when three cores are available. The second checks all core counts on a suitable Intel machine; weak-scaling reference runs can take a while. The third checks RTX and must run on a machine with a real RTX GPU and its driver.
+The first command checks all three benchmarks in both modes. Add `--ep-three-cores` when three cores are available. The second checks all core counts on a suitable Intel machine; weak-scaling reference runs can take a while. Both CPU checks compare CG's residual norm and zeta at every iteration against a one-core run of the same size, even when standard NPB verification passes. The third checks RTX and must run on a machine with a real RTX GPU and its driver.

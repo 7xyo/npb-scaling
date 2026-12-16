@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from release.smoke import _verify_cg
 from run_benchmark import main, packaged_kernels, prepare
 from run_rtx import GROUPS, PAIRS_PER_DISPATCH, PARTIAL, compute, require_rtx
 from scaling_host import cpu_vendor, power_source, windows_core_groups
@@ -107,6 +108,39 @@ class PortabilityTests(unittest.TestCase):
                 self.assertEqual((args.benchmark, base, args.repetitions, args.warmups),
                                  (name, "S", 3, 1))
                 self.assertEqual(args.results_dir.name, "rtx")
+
+    def test_cg_detects_bad_intermediate_residual_despite_successful_zeta(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            rows = [dict(Threads=str(n), Iterations="2", Log=f"p{n}.log") for n in (2, 1)]
+            output = ("iteration   ||r||    zeta\n1 1.3e-13 9.99\n2 2e-15 8.59\n"
+                      " Benchmark completed\n VERIFICATION SUCCESSFUL\n CG result = 8.59 2e-15\n")
+            (directory / "p1.log").write_text(output)
+            for bad, message in (("1 0.01 9.99", "iteration 1: residual"),
+                                 ("1 nan 9.99", "invalid CG iteration"),
+                                 ("1 1e-13 9.01", "iteration 1: zeta"),
+                                 ("", "expected 2 CG iterations")):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
+                    modified = output.replace("1 1.3e-13 9.99\n", bad + "\n" if bad else "")
+                    (directory / "p2.log").write_text(modified)
+                    _verify_cg(directory, rows, "strong")
+
+    def test_cg_weak_checks_the_matching_reference_and_full_precision_result(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "logs").mkdir()
+            rows = [dict(Threads=str(n), Iterations="1", Log=f"p{n}.log") for n in (1, 2)]
+            for n in (1, 2):
+                output = (f"iteration ||r|| zeta\n1 2e-15 8.{n}\n Benchmark completed\n"
+                          f" CG result = 8.{n} 2e-15\n")
+                (directory / f"p{n}.log").write_text(output)
+                (directory / f"logs/reference_p{n}.log").write_text(output)
+            (directory / "p2.log").write_text(output.replace("2e-15", "0.01"))
+            with self.assertRaisesRegex(ValueError, "CG weak 2 core.*residual"):
+                _verify_cg(directory, rows, "weak")
+            (directory / "p2.log").write_text(output.replace("8.2 2e-15", "8.2 0.01"))
+            with self.assertRaisesRegex(ValueError, "CG result differs"):
+                _verify_cg(directory, rows, "weak")
 
     def test_bt_weak_time_step_uses_finest_grid_spacing(self):
         params = {"PROBLEM_SIZE": "64", "NITER_DEFAULT": "200", "DT_DEFAULT": "0.0008"}
