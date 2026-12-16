@@ -23,16 +23,15 @@ def core_record(mask, group=0):
 class PortabilityTests(unittest.TestCase):
     def test_frozen_kernel_location_matches_package_layout(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             extraction = root / "extracted"
             executable = root / "dist" / "launcher"
+            executable.parent.mkdir()
             for platform, expected in (("win32", extraction / "kernels"),
                                        ("linux", executable.parent / "kernels")):
-                with self.subTest(platform=platform), \
-                        patch.object(sys, "platform", platform), \
-                        patch.object(sys, "frozen", True, create=True), \
-                        patch.object(sys, "executable", str(executable)), \
-                        patch.object(sys, "_MEIPASS", str(extraction), create=True):
+                runtime = SimpleNamespace(platform=platform, frozen=True,
+                                          executable=str(executable), _MEIPASS=str(extraction))
+                with self.subTest(platform=platform), patch("run_benchmark.sys", runtime):
                     self.assertEqual(packaged_kernels(), expected)
 
     def test_cpu_vendor_guard_precedes_experiment(self):
