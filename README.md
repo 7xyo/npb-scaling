@@ -1,21 +1,23 @@
-# NPB Scaling — قياس توسّع الأداء
+# NPB Scaling
 
-يشغّل المشروع اختبارات EP وCG وBT على أنوية المعالج الفيزيائية أو على بطاقة NVIDIA RTX. الفئات المتاحة: `S` و`W` و`A` و`B` و`C`. ابدأ بـ`S` لفحص سريع. الافتراضي على المعالج هو `B` في وضع `strong`.
+Run the EP, CG, and BT benchmarks on physical CPU cores or an NVIDIA RTX GPU. Available classes are `S`, `W`, `A`, `B`, and `C`. Start with `S` for a quick check. On the CPU, the default is class `B` in `strong` mode.
 
 ## Windows 11 x64
 
-نزّل `npb-scaling-windows-x86_64.exe` و`SHA256SUMS` من [معاينة Windows](https://github.com/7xyo/npb-scaling/releases/tag/windows-preview-0.2.0). هذه معاينة وليست إصدارًا مستقرًا. الملف مستقل: يتضمن Python وOpenMP والاختبارات وبرامج RTX، ولا يحتاج تثبيت Python أو فك ضغط يدوي. يشرح [دليل PowerShell](https://github.com/7xyo/npb-scaling/releases/download/windows-preview-0.2.0/WINDOWS-USAGE.ar.md) التنزيل والتحديث والتحقق من SHA-256. تحديث المصدر في `main` لا يستبدل الملف الذي نزّلته.
+The [Windows preview](https://github.com/7xyo/npb-scaling/releases/tag/windows-preview-0.2.0) provides `npb-scaling-windows-x86_64.exe` and `SHA256SUMS`. This is a preview, not a stable release. Use the [PowerShell guide](https://github.com/7xyo/npb-scaling/blob/main/release/WINDOWS-USAGE.md) for download, update, and SHA-256 verification instructions. For a stable Windows build, choose a published stable release that includes the EXE and its checksum. Updating the source on `main` does not replace a downloaded EXE.
+
+The standalone executable bundles Python, OpenMP, the benchmarks, and the RTX programs. You do not need to install Python or extract an archive manually.
 
 ```powershell
 .\npb-scaling-windows-x86_64.exe ep S --mode strong --cores 1
 .\npb-scaling-windows-x86_64.exe --help
 ```
 
-يدعم الملف مجموعة معالجات واحدة على Windows. حزمة [`v0.1.0` القديمة](https://github.com/7xyo/npb-scaling/releases/tag/v0.1.0) بصيغة ZIP مخصصة لاختبار المعالج ولا تدعم RTX.
+The executable supports one Windows processor group. The [older `v0.1.0` ZIP package](https://github.com/7xyo/npb-scaling/releases/tag/v0.1.0) is CPU-only and does not support RTX.
 
-## Fedora 44 و45 بنظام x86-64
+## Fedora 44 and 45 on x86-64
 
-نزّل الأرشيف وملف البصمات من الإصدار المطلوب. استبدل رقم الوسم بالرقم المنشور الذي تريد اختباره:
+Download the archive and checksums from the release you want to test. Replace the version below with the published tag:
 
 ```bash
 set -e
@@ -29,20 +31,20 @@ tar -xzf "$archive"
 ./npb-scaling/npb-scaling ep S --mode weak --cores 1,2 --warmups 0 --repetitions 1
 ```
 
-## قياس المعالج وقراءة النتائج
+## Measuring CPU performance and interpreting results
 
-- `--mode strong`: حجم المشكلة ثابت. `--mode weak`: يزداد الحمل مع الأنوية، ويُقارن كل حجم بمرجع على نواة واحدة.
-- `--cores 1,2,4`: اختر أعداد الأنوية الفيزيائية. أدرج `1` دائمًا. الافتراضي كل الأعداد المتاحة.
-- `--require-cpu intel` أو `--require-cpu amd`: أوقف التشغيل إذا اختلف مصنّع المعالج الذي يراه النظام. في الجهاز الافتراضي يُفحص ما يراه الضيف. قد يجمع المعالج الهجين أنوية أداء وكفاءة في الجولة نفسها.
-- `--research`: إحماء واحد وثلاث قراءات افتراضيًا. دون هذا الخيار: صفر إحماء وقراءة واحدة في البناء الحديث. تتقدم `--warmups` و`--repetitions` على متغيري البيئة `WARMUPS` و`REPETITIONS`، ثم القيم الافتراضية. لا تلغي هذه الخيارات المرجع العددي.
-- عند تكبير شبكة BT، تبقى الخطوات ثابتة وتُضبط خطوة الزمن وفق `dt = dt_base * ((N_base - 1) / (max(Nx, Ny, Nz) - 1))²`. قارن جولات بخطوات زمن متطابقة؛ مدخلات كل حمل في `workloads[core_count].input_data`.
-- تحفظ الحزمة سجل التجربة وملفات CSV والسجلات تحت `results/experiments` في مجلد العمل. استخدم `--results-dir PATH` لتغييره و`--list --all` لعرض جميع التجارب المكتملة.
+- `--mode strong`: The problem size is fixed. `--mode weak`: The workload grows with the core count, and each size is compared against a single-core reference.
+- `--cores 1,2,4`: Select the physical core counts to test. Always include `1`. The default is all available core counts.
+- `--require-cpu intel` or `--require-cpu amd`: Abort if the CPU vendor reported by the system does not match. In a VM, the check uses what the guest sees. A hybrid CPU may use both performance and efficiency cores in the same run.
+- `--research`: By default, perform one warmup and take three measurements. Without this flag, recent builds default to zero warmups and one measurement. `--warmups` and `--repetitions` override `WARMUPS` and `REPETITIONS`, which in turn override the defaults. These options do not skip the numerical reference.
+- When scaling the BT grid, the number of time steps stays fixed, and the time step size is adjusted according to `dt = dt_base * ((N_base - 1) / (max(Nx, Ny, Nz) - 1))²`. Compare runs with identical time step sizes. The inputs for each workload are recorded in `workloads[core_count].input_data`.
+- The package stores experiment records, CSV files, and logs under `results/experiments` in the working directory. Use `--results-dir PATH` to change the location and `--list --all` to display all completed experiments.
 
-تقيس البنى القياسية الزمن بساعة رتيبة، وتقارن زمن النواة بزمن العملية المستقل بسماح 1 مللي ثانية. يُسجل مصدر الطاقة وتوزيع الخيوط. يعرض الملخص الوسيط ومعامل الاختلاف؛ أقل من ثلاث قراءات أو تفاوت يتجاوز 5٪ يولّد تنبيهًا لا يستبعد عينات. للمقارنة وصّل الشاحن وأغلق الأحمال الأخرى؛ ويمكن إعادة القراءة بـ`--research --repetitions 5`.
+Standard builds measure time with a monotonic clock and check the kernel time against an independent process time with a tolerance of 1 ms. The power source and thread placement are recorded. The summary reports the median and coefficient of variation. Fewer than three measurements or a coefficient of variation above 5% triggers a warning without excluding samples. For comparisons, plug into AC power and close other workloads. To repeat the measurement, use `--research --repetitions 5`.
 
-## اختبار NVIDIA RTX
+## Testing NVIDIA RTX
 
-استخدم بناءً يدعم RTX وتعريفًا يوفر OpenGL 4.3 أو أحدث. يحتاج EP إلى `GL_ARB_gpu_shader_int64` أيضًا. لا يلزم CUDA Toolkit. على Windows شغّل من جلسة سطح المكتب واختر **High performance** للملف التنفيذي من إعدادات الرسومات إذا لزم.
+Use an RTX-enabled build and a driver that provides OpenGL 4.3 or later. EP also needs `GL_ARB_gpu_shader_int64`. The CUDA Toolkit is not required. On Windows, run from a desktop session and, if needed, select **High performance** for the executable in Graphics settings.
 
 ```powershell
 foreach ($kernel in 'ep', 'cg', 'bt') {
@@ -51,7 +53,7 @@ foreach ($kernel in 'ep', 'cg', 'bt') {
 }
 ```
 
-على Fedora، شغّل `./npb-scaling cg S --rtx --research` من مجلد الملف التنفيذي. يتيح `--gpu-device 1` اختيار فهرس EGL على Linux فقط. ومن المصدر، بعد تثبيت أدوات بناء المعالج:
+On Fedora, run `./npb-scaling cg S --rtx --research` from the executable's directory. `--gpu-device 1` selects an EGL device index on Linux only. To run from source, install the CPU build tools first, then run:
 
 ```bash
 python3 -m venv .venv-rtx
@@ -59,20 +61,20 @@ python3 -m venv .venv-rtx
 .venv-rtx/bin/python run_benchmark.py ep S --rtx --warmups 0 --repetitions 1
 ```
 
-ابحث عن اسم **NVIDIA RTX** و`REFERENCE_MATCH`. كل تشغيل يستخدم بطاقة واحدة وحملًا قياسيًا ويقارن بمرجع CPU على نواة واحدة. يدخل إرسال العمل وقراءة النتائج في زمن البطاقة؛ تبقى تهيئة CPU والمرجع والتحقق العددي لـBT خارجه. لا تجمع `--rtx` مع `--cores` أو `--mode weak`. تحفظ القراءات في `results/rtx` افتراضيًا. نجحت الاختبارات الثلاثة على RTX 4050 في Fedora؛ ما زال اختبار بطاقة NVIDIA الفعلية على Windows مطلوبًا، ولا يُعد `llvmpipe` بديلًا عنه.
+Look for **NVIDIA RTX** in the renderer name and `REFERENCE_MATCH`. Each run uses one GPU and one standard workload, compared against a single-core CPU reference. GPU timing includes work submission and readback, but excludes CPU setup, the reference run, and BT numerical validation. Do not combine `--rtx` with `--cores` or `--mode weak`. Results are saved in `results/rtx` by default. All three benchmarks passed on an RTX 4050 on Fedora. Testing on actual NVIDIA hardware on Windows is still required; `llvmpipe` is not a substitute.
 
-## التقارير التفاعلية
+## Interactive reports
 
 ```bash
 python run_benchmark.py --report results/experiments --output report.html
 python run_benchmark.py --report fedora-runs windows-runs --output comparison.html
 ```
 
-استبدل `python run_benchmark.py` بالملف التنفيذي عند استخدام الحزمة. افتح HTML في المتصفح، ولا يلزم اتصال بالإنترنت. يختار التقرير أحدث جولة مكتملة لكل اختبار وفئة ووضع في السجل. للمقارنة بين نظامين استخدم العتاد والإعدادات نفسها، وتقارن الأداة أعداد الأنوية المشتركة وتبيّن الحالات المستبعدة. استخدم `--functional-check` لتمييز نتائج التوافق الوظيفي، مثل جولات الجهاز الافتراضي.
+Replace `python run_benchmark.py` with the executable when using a packaged build. Open the HTML file in a browser; no internet connection is required. The report selects the latest completed run for each benchmark, class, and mode in the experiment history. When comparing operating systems, use the same hardware and settings. The report compares shared core counts and shows which cases it excluded. Use `--functional-check` to label compatibility checks, such as VM runs.
 
-## البناء والنشر
+## Building and publishing
 
-ابنِ على النظام المستهدف باستخدام Python ‏x64 وClang وLLVM OpenMP وPyInstaller. على Fedora ثبّت `clang` و`libomp-devel`. على Windows أضف أدوات MSYS2 CLANG64، وهي `clang` و`llvm` و`lld` و`llvm-openmp`، إلى `PATH`.
+Build on the target OS with x64 Python, Clang, LLVM OpenMP, and PyInstaller. On Fedora, install `clang` and `libomp-devel`. On Windows, add the MSYS2 CLANG64 tools (`clang`, `llvm`, `lld`, and `llvm-openmp`) to `PATH`.
 
 ```text
 python -m pip install -r release/requirements-build.txt
@@ -80,7 +82,7 @@ python release/build.py --version v0.2.0 --output dist
 python release/export.py PATH
 ```
 
-ينتج البناء ملف EXE على Windows وأرشيف `.tar.gz` على Fedora. لاختيار GCC على Fedora أضف `--cc gcc`. ينشئ أمر التصدير نسخة من الملفات المخصصة للنشر؛ راجعها في `7xyo/npb-scaling`. ادفع وسمًا جديدًا من نوع `v0.2.1` لكل إصدار مستقر: يبني CI الحزمتين، ويختبرهما، ويُنشئ مسودة مع `SHA256SUMS`. بعد الاختبار، انشر المسودة لتتاح التحديثات. تحقّق من التنزيلات والبصمات بعد النشر.
+The build produces an EXE on Windows and a `.tar.gz` archive on Fedora. To use GCC on Fedora, add `--cc gcc`. The export command copies the files intended for publication; review them in `7xyo/npb-scaling`. Push a new version tag such as `v0.2.1` for each stable release: CI builds and tests both packages and creates a draft release with `SHA256SUMS`. After testing, publish the draft to make the updates available. Verify the downloads and checksums after publication.
 
 ```text
 python release/smoke.py PATH_TO_EXECUTABLE
@@ -88,4 +90,4 @@ python release/smoke.py --all-cores --require-cpu intel PATH_TO_EXECUTABLE
 python release/smoke.py --rtx PATH_TO_EXECUTABLE
 ```
 
-الأول يفحص الأحمال الثلاثة بالوضعين. يمكن إضافة `--ep-three-cores` عند توفر ثلاث أنوية. الثاني يفحص كل أعداد الأنوية على جهاز Intel مناسب؛ قد تطول مراجع Weak. الثالث يفحص RTX ويُشغّل على جهاز ببطاقة وتعريف فعليين.
+The first command checks all three benchmarks in both modes. Add `--ep-three-cores` when three cores are available. The second checks all core counts on a suitable Intel machine; weak-scaling reference runs can take a while. The third checks RTX and must run on a machine with a real RTX GPU and its driver.

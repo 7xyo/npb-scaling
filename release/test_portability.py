@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from run_benchmark import main, prepare
+from run_benchmark import main, packaged_kernels, prepare
 from run_rtx import GROUPS, PAIRS_PER_DISPATCH, PARTIAL, compute, require_rtx
 from scaling_host import cpu_vendor, power_source, windows_core_groups
 from scaling_results import summarize_rows, timing_stats
@@ -21,6 +21,20 @@ def core_record(mask, group=0):
 
 
 class PortabilityTests(unittest.TestCase):
+    def test_frozen_kernel_location_matches_package_layout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            extraction = root / "extracted"
+            executable = root / "dist" / "launcher"
+            for platform, expected in (("win32", extraction / "kernels"),
+                                       ("linux", executable.parent / "kernels")):
+                with self.subTest(platform=platform), \
+                        patch.object(sys, "platform", platform), \
+                        patch.object(sys, "frozen", True, create=True), \
+                        patch.object(sys, "executable", str(executable)), \
+                        patch.object(sys, "_MEIPASS", str(extraction), create=True):
+                    self.assertEqual(packaged_kernels(), expected)
+
     def test_cpu_vendor_guard_precedes_experiment(self):
         with patch.object(sys, "argv", ["runner", "ep", "S", "--require-cpu", "intel"]), \
                 patch("run_benchmark.cpu_vendor", return_value="amd"), \

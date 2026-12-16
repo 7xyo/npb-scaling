@@ -17,7 +17,7 @@ FILES = (
     "sys/Makefile", "sys/make.common", "config/make.def.gcc-openmp",
     "release/build.py", "release/export.py", "release/smoke.py", "release/test_portability.py",
     "release/requirements-build.txt",
-    "release/NOTICE", "release/README.md", "release/WINDOWS-USAGE.ar.md",
+    "release/NOTICE", "release/README.md", "release/WINDOWS-USAGE.md",
     ".github/workflows/portable-release.yml",
 )
 

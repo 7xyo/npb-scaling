@@ -33,7 +33,10 @@ OMP_POLICY = {"OMP_DYNAMIC": "FALSE", "OMP_PROC_BIND": "close"}
 
 def packaged_kernels():
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "kernels"
+        # Windows onefile extracts its payload; Fedora ships kernels beside the launcher.
+        root = Path(sys._MEIPASS) if sys.platform == "win32" else Path(sys.executable).resolve().parent
+        return root / "kernels"
+
     directory = os.getenv("NPB_KERNEL_DIR")
     return Path(directory).resolve() if directory else None
 
@@ -115,10 +118,10 @@ def packaged_tree(kernels, benchmark, base, directory, manifest):
     metadata = json.loads((kernels / "build.json").read_text(encoding="utf-8"))
     entry = metadata["kernels"].get(filename)
     if entry is None or not binary.is_file():
-        raise ValueError(f"the package is missing {filename}; extract the complete release again")
+        raise ValueError(f"the package is missing {filename}; download the release again")
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     if digest != entry["sha256"]:
-        raise ValueError(f"checksum mismatch for {filename}; extract the complete release again")
+        raise ValueError(f"checksum mismatch for {filename}; download the release again")
     manifest.update({key: metadata[key] for key in ("version", "compiler", "compiler_flags",
                                                    "source_sha256", "source_revision")})
     manifest["binary_sha256"] = digest
