@@ -14,7 +14,6 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
-import zipfile
 from pathlib import Path
 
 
@@ -161,17 +160,6 @@ def bundle_graphics_licenses(licenses):
         shutil.copy2(distribution.locate_file(notice), licenses / f"{name}.txt")
 
 
-def archive_bundle(bundle, archive):
-    if WINDOWS:
-        with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as package:
-            for path in sorted(bundle.rglob("*")):
-                if path.is_file():
-                    package.write(path, path.relative_to(bundle.parent).as_posix())
-    else:
-        with tarfile.open(archive, "x:gz") as package:
-            package.add(bundle, arcname=bundle.name)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", default="v0.1.0")
@@ -200,26 +188,42 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="npb-package-") as temp:
         scratch = Path(temp)
-        shader_data = [f"--add-data={ROOT / name}:{Path(name).parent}" for name in GPU_SHADERS]
-        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir",
-                        "--name", "npb-scaling", "--distpath", scratch / "dist",
-                        "--workpath", scratch / "work", "--specpath", scratch,
-                        "--collect-submodules", "glcontext", *shader_data,
-                        ROOT / "run_benchmark.py"], cwd=ROOT, check=True)
-        bundle = scratch / "dist" / "npb-scaling"
-        kernels = bundle / "kernels"
+        name = "npb-scaling-windows-x86_64" if WINDOWS else "npb-scaling"
+        dist = scratch / "dist"
+        payload = scratch / "payload"
+        payload.mkdir()
+        kernels = payload / "kernels"
         build_kernels(compiler, args.version, kernels)
-        licenses = bundle / "licenses"
+        licenses = payload / "licenses"
         licenses.mkdir()
         bundle_native_runtime(compiler, kernels, licenses)
         bundle_python_license(licenses)
         bundle_graphics_licenses(licenses)
         shutil.copy2(ROOT / "release/NOTICE", licenses / "NPB.txt")
-        shutil.copy2(ROOT / "release/README.md", bundle / "README.md")
-        extension = "zip" if WINDOWS else "tar.gz"
-        archive = output / f"npb-scaling-{args.version}-{PLATFORM}-x86_64.{extension}"
-        archive_bundle(bundle, archive)
-        print(archive)
+        shutil.copy2(ROOT / "release/README.md", payload / "README.md")
+        data = [(ROOT / shader, Path(shader).parent) for shader in GPU_SHADERS]
+        if WINDOWS:
+            data.extend((payload / item, dest) for item, dest in (
+                ("kernels", "kernels"), ("licenses", "licenses"), ("README.md", ".")))
+        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm",
+                        "--onefile" if WINDOWS else "--onedir",
+                        "--name", name, "--distpath", dist,
+                        "--workpath", scratch / "work", "--specpath", scratch,
+                        "--collect-submodules", "glcontext",
+                        *(f"--add-data={source}:{dest}" for source, dest in data),
+                        ROOT / "run_benchmark.py"], cwd=ROOT, check=True)
+        if WINDOWS:
+            artifact = output / f"{name}.exe"
+            with (dist / artifact.name).open("rb") as source, artifact.open("xb") as target:
+                shutil.copyfileobj(source, target)
+        else:
+            bundle = dist / name
+            for item in payload.iterdir():
+                item.rename(bundle / item.name)
+            artifact = output / f"npb-scaling-{args.version}-{PLATFORM}-x86_64.tar.gz"
+            with tarfile.open(artifact, "x:gz") as package:
+                package.add(bundle, arcname=bundle.name)
+        print(artifact)
 
 
 if __name__ == "__main__":

@@ -94,7 +94,7 @@ jobs:
             mingw-w64-clang-x86_64-llvm
             mingw-w64-clang-x86_64-lld
             mingw-w64-clang-x86_64-llvm-openmp
-      - name: Build native Windows archive
+      - name: Build standalone Windows executable
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
@@ -106,15 +106,13 @@ jobs:
           python release/build.py --version $version --output dist
       - name: Smoke test from PowerShell
         run: |
-          $archive = Get-ChildItem dist/*-windows-x86_64.zip
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath unpacked
           $python = (Get-Command python).Source
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-          & $python release/smoke.py --all-cores "$PWD\unpacked\npb-scaling\npb-scaling.exe"
+          & $python release/smoke.py --all-cores "$PWD\dist\npb-scaling-windows-x86_64.exe"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npb-windows
-          path: dist/*.zip
+          path: dist/npb-scaling-windows-x86_64.exe
           if-no-files-found: error
 
   draft-release:
@@ -132,7 +130,7 @@ jobs:
         with:
           name: npb-windows
           path: dist
-      - name: Attach both verified archives to a draft release
+      - name: Attach both verified builds to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -145,7 +143,7 @@ jobs:
             exit 0
           fi
           fedora="npb-scaling-$GITHUB_REF_NAME-fedora-x86_64.tar.gz"
-          windows="npb-scaling-$GITHUB_REF_NAME-windows-x86_64.zip"
+          windows="npb-scaling-windows-x86_64.exe"
           sha256sum "$fedora" "$windows" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" "$fedora" "$windows" SHA256SUMS \
             --verify-tag --draft --title "NPB Scaling $GITHUB_REF_NAME" \
