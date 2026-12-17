@@ -31,7 +31,10 @@ jobs:
           echo 'b11b326c6876eec7244e5afe2ef1a10ce6afc36a3019cf451df3b7a841858a0c  fedora.zip' | sha256sum -c
           unzip fedora.zip
           tar xzf npb-scaling-*-fedora-x86_64.tar.gz
-          docker run --rm --network none -v "$PWD:/src:ro" -w /tmp registry.fedoraproject.org/fedora:44 python3 /src/release/smoke.py --all-cores --require-cpu intel /src/npb-scaling/npb-scaling
+          docker run --rm -v "$PWD:/src:ro" -w /tmp registry.fedoraproject.org/fedora:44 bash -ec '
+            dnf install -y python3
+            python3 /src/release/smoke.py --all-cores --require-cpu intel /src/npb-scaling/npb-scaling
+          '
   windows:
     strategy:
       fail-fast: false
