@@ -31,19 +31,6 @@
 
 --------------------------------------------------------------------*/
 
-/*
-c---------------------------------------------------------------------
-c  Note: please observe that in the routine conj_grad three 
-c  implementations of the sparse matrix-vector multiply have
-c  been supplied.  The default matrix-vector multiply is not
-c  loop unrolled.  The alternate implementations are unrolled
-c  to a depth of 2 and unrolled to a depth of 8.  Please
-c  experiment with these to find the fastest for your particular
-c  architecture.  If reporting timing results, any of these three may
-c  be used without penalty.
-c---------------------------------------------------------------------
-*/
-
 #include "npb-C.h"
 #include "npbparams.h"
 #include "npb_runtime.h"
@@ -68,7 +55,6 @@ static int *colidx;
 static int *rowstr;
 static int *iv;
 static int *arow;
-static int *acol;
 static double *v;
 static double *aelt;
 static double *a;
@@ -83,7 +69,6 @@ static int colidx[NZ+1];	/* colidx[1:NZ] */
 static int rowstr[NA+1+1];	/* rowstr[1:NA+1] */
 static int iv[2*NA+1+1];	/* iv[1:2*NA+1] */
 static int arow[NZ+1];		/* arow[1:NZ] */
-static int acol[NZ+1];		/* acol[1:NZ] */
 
 /* common /main_flt_mem/ */
 static double v[NA+1+1];	/* v[1:NA+1] */
@@ -102,10 +87,9 @@ static double amult;
 static double tran;
 
 /* function declarations */
-static void conj_grad (int colidx[], int rowstr[], double x[], double z[],
-		       double a[], double p[], double q[], double r[],
-		       //double w[],
-		       double *rnorm);
+static void conj_grad (int colidx[], const uint16_t compact[], int rowstr[],
+                       double x[], double z[], double a[], double p[],
+                       double q[], double r[], double *rnorm);
 static void makea(int n, int nz, double a[], int colidx[], int rowstr[],
 		  int nonzer, int firstrow, int lastrow, int firstcol,
 		  int lastcol, double rcond, int arow[], int acol[],
@@ -146,7 +130,6 @@ int main(int argc, char **argv) {
     rowstr = npb_array(rows+1+1, sizeof *rowstr, "rowstr");
     iv = npb_array(2*rows+1+1, sizeof *iv, "iv");
     arow = npb_array(nzz+1, sizeof *arow, "arow");
-    acol = npb_array(nzz+1, sizeof *acol, "acol");
     v = npb_array(rows+1+1, sizeof *v, "v");
     aelt = npb_array(nzz+1, sizeof *aelt, "aelt");
     a = npb_array(nzz+1, sizeof *a, "a");
@@ -201,12 +184,14 @@ c-------------------------------------------------------------------*/
 /*--------------------------------------------------------------------
 c  
 c-------------------------------------------------------------------*/
+    void *column_work = npb_array(nzz+1, sizeof(int), "acol");
     makea(naa, nzz, a, colidx, rowstr, NONZER,
-	  firstrow, lastrow, firstcol, lastcol, 
-	  RCOND, arow, acol, aelt, v, iv, SHIFT);
+	  firstrow, lastrow, firstcol, lastcol,
+	  RCOND, arow, column_work, aelt, v, iv, SHIFT);
     printf(" Matrix nonzeros = %d\n", rowstr[rows + 1] - rowstr[1]);
 
     if (export_matrix) {
+        free(column_work);
         /* Host setup for the GPU uses this exact one-based CSR matrix. */
         const char *path = "cg-matrix.bin";
         uint32_t counts[] = {(uint32_t)rows, (uint32_t)(rowstr[rows + 1] - rowstr[1])};
@@ -220,21 +205,17 @@ c-------------------------------------------------------------------*/
         return EXIT_SUCCESS;
     }
     
-/*---------------------------------------------------------------------
-c  Note: as a result of the above call to makea:
-c        values of j used in indexing rowstr go from 1 --> lastrow-firstrow+1
-c        values of colidx which are col indexes go from firstcol --> lastcol
-c        So:
-c        Shift the col index vals from actual (firstcol --> lastcol ) 
-c        to local, i.e., (1 --> lastcol-firstcol+1)
-c---------------------------------------------------------------------*/
+    /* The full matrix is one-based. Reuse makea's scratch space for narrower
+       column indices when every column fits. Row offsets remain full width. */
+    uint16_t *compact = rows <= UINT16_MAX ? column_work : NULL;
+    if (!compact) free(column_work);
 #pragma omp parallel default(shared) private(i,j,k)
-{	
+{
+    if (compact) {
 #pragma omp for nowait
-    for (j = 1; j <= lastrow - firstrow + 1; j++) {
-	for (k = rowstr[j]; k < rowstr[j+1]; k++) {
-            colidx[k] = colidx[k] - firstcol + 1;
-	}
+        for (k = 1; k < rowstr[rows+1]; k++) {
+            compact[k] = (uint16_t)colidx[k];
+        }
     }
 
 /*--------------------------------------------------------------------
@@ -265,7 +246,7 @@ c-------------------------------------------------------------------*/
 /*--------------------------------------------------------------------
 c  The call to the conjugate gradient routine:
 c-------------------------------------------------------------------*/
-	conj_grad (colidx, rowstr, x, z, a, p, q, r,/* w,*/ &rnorm);
+	conj_grad(colidx, compact, rowstr, x, z, a, p, q, r, &rnorm);
 
 /*--------------------------------------------------------------------
 c  zeta = shift + 1/(x.z)
@@ -316,7 +297,7 @@ c-------------------------------------------------------------------*/
 /*--------------------------------------------------------------------
 c  The call to the conjugate gradient routine:
 c-------------------------------------------------------------------*/
-	conj_grad(colidx, rowstr, x, z, a, p, q, r/*, w*/, &rnorm);
+	conj_grad(colidx, compact, rowstr, x, z, a, p, q, r, &rnorm);
 
 /*--------------------------------------------------------------------
 c  zeta = shift + 1/(x.z)
@@ -359,6 +340,7 @@ c-------------------------------------------------------------------*/
 } /* end parallel */
 
     timer_stop( 1 );
+    free(compact);
 
 /*--------------------------------------------------------------------
 c  End of timed section
@@ -404,8 +386,21 @@ c-------------------------------------------------------------------*/
 
 /*--------------------------------------------------------------------
 c-------------------------------------------------------------------*/
+static inline double row_dot(int begin, int end, const double a[], const double v[],
+                             const int colidx[], const uint16_t compact[])
+{
+    double sum = 0.0;
+    if (compact) {
+        for (int k = begin; k < end; k++) sum += a[k] * v[compact[k]];
+    } else {
+        for (int k = begin; k < end; k++) sum += a[k] * v[colidx[k]];
+    }
+    return sum;
+}
+
 static void conj_grad (
     int colidx[],	/* colidx[1:nzz] */
+    const uint16_t compact[],
     int rowstr[],	/* rowstr[1:naa+1] */
     double x[],		/* x[*] */
     double z[],		/* z[*] */
@@ -413,7 +408,6 @@ static void conj_grad (
     double p[],		/* p[*] */
     double q[],		/* q[*] */
     double r[],		/* r[*] */
-    //double w[],		/* w[*] */
     double *rnorm )
 /*--------------------------------------------------------------------
 c-------------------------------------------------------------------*/
@@ -424,11 +418,11 @@ c  CG algorithm
 c---------------------------------------------------------------------*/
 {
     double d, sum, rho, rho0, alpha, beta;
-    int i, j, k;
+    int j;
     int cgit, cgitmax = 25;
 
     rho = 0.0;
-#pragma omp parallel default(shared) private(j,sum) shared(rho,naa)
+#pragma omp parallel default(shared) private(j) shared(rho,naa)
     
 /*--------------------------------------------------------------------
 c  Initialize the CG algorithm:
@@ -461,96 +455,15 @@ c-------------------------------------------------------------------*/
       rho0 = rho;
       d = 0.0;
       rho = 0.0;
-#pragma omp parallel default(shared) private(j,k,sum,alpha,beta) shared(d,rho0,rho)
+#pragma omp parallel default(shared) private(j,alpha,beta) shared(d,rho0,rho)
 {
-      
-/*--------------------------------------------------------------------
-c  q = A.p
-c  The partition submatrix-vector multiply: use workspace w
-c---------------------------------------------------------------------
-C
-C  NOTE: this version of the multiply is actually (slightly: maybe %5) 
-C        faster on the sp2 on 16 nodes than is the unrolled-by-2 version 
-C        below.   On the Cray t3d, the reverse is true, i.e., the 
-C        unrolled-by-two version is some 10% faster.  
-C        The unrolled-by-8 version below is significantly faster
-C        on the Cray t3d - overall speed of code is 1.5 times faster.
-*/
-
-/* rolled version */    
-#pragma omp for 
-	for (j = 1; j <= lastrow-firstrow+1; j++) {
-            sum = 0.0;
-	    for (k = rowstr[j]; k < rowstr[j+1]; k++) {
-		sum = sum + a[k]*p[colidx[k]];
-	    }
-            //w[j] = sum;
-            q[j] = sum;
-	}
-	
-/* unrolled-by-two version
-#pragma omp for private(i,k)
-        for (j = 1; j <= lastrow-firstrow+1; j++) {
-	    int iresidue;
-	    double sum1, sum2;
-	    i = rowstr[j]; 
-            iresidue = (rowstr[j+1]-i) % 2;
-            sum1 = 0.0;
-            sum2 = 0.0;
-            if (iresidue == 1) sum1 = sum1 + a[i]*p[colidx[i]];
-	    for (k = i+iresidue; k <= rowstr[j+1]-2; k += 2) {
-		sum1 = sum1 + a[k]   * p[colidx[k]];
-		sum2 = sum2 + a[k+1] * p[colidx[k+1]];
-	    }
-            w[j] = sum1 + sum2;
-        }
-*/
-/* unrolled-by-8 version
-#pragma omp for private(i,k,sum)
-        for (j = 1; j <= lastrow-firstrow+1; j++) {
-	    int iresidue;
-            i = rowstr[j]; 
-            iresidue = (rowstr[j+1]-i) % 8;
-            sum = 0.0;
-            for (k = i; k <= i+iresidue-1; k++) {
-                sum = sum +  a[k] * p[colidx[k]];
-            }
-            for (k = i+iresidue; k <= rowstr[j+1]-8; k += 8) {
-                sum = sum + a[k  ] * p[colidx[k  ]]
-                          + a[k+1] * p[colidx[k+1]]
-                          + a[k+2] * p[colidx[k+2]]
-                          + a[k+3] * p[colidx[k+3]]
-                          + a[k+4] * p[colidx[k+4]]
-                          + a[k+5] * p[colidx[k+5]]
-                          + a[k+6] * p[colidx[k+6]]
-                          + a[k+7] * p[colidx[k+7]];
-            }
-            w[j] = sum;
-        }
-*/
-/*	
-#pragma omp for
-	for (j = 1; j <= lastcol-firstcol+1; j++) {
-            q[j] = w[j];
-	}
-*/
-/*--------------------------------------------------------------------
-c  Clear w for reuse...
-c-------------------------------------------------------------------*/
-/*
-#pragma omp for	nowait
-	for (j = 1; j <= lastcol-firstcol+1; j++) {
-            w[j] = 0.0;
-	}
-*/
-/*--------------------------------------------------------------------
-c  Obtain p.q
-c-------------------------------------------------------------------*/
+        /* Each worker can contribute p[j]*q[j] as soon as its row is done.
+           The reduction's implicit barrier publishes d before alpha is used. */
 #pragma omp for reduction(+:d)
-	for (j = 1; j <= lastcol-firstcol+1; j++) {
-            d = d + p[j]*q[j];
-	}
-#pragma omp barrier
+        for (j = 1; j <= lastrow-firstrow+1; j++) {
+            q[j] = row_dot(rowstr[j], rowstr[j+1], a, p, colidx, compact);
+            d += p[j] * q[j];
+        }
 /*--------------------------------------------------------------------
 c  Obtain alpha = rho / (p.q)
 c-------------------------------------------------------------------*/
@@ -606,15 +519,11 @@ c  The partition submatrix-vector multiply
 c---------------------------------------------------------------------*/
     sum = 0.0;
     
-#pragma omp parallel default(shared) private(j,k,d) shared(sum)
+#pragma omp parallel default(shared) private(j,d) shared(sum)
 {
 #pragma omp for
     for (j = 1; j <= lastrow-firstrow+1; j++) {
-	d = 0.0;
-	for (k = rowstr[j]; k <= rowstr[j+1]-1; k++) {
-            d = d + a[k]*z[colidx[k]];
-	}
-	r[j] = d;
+        r[j] = row_dot(rowstr[j], rowstr[j+1], a, z, colidx, compact);
     }
 
 /*--------------------------------------------------------------------
