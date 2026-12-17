@@ -4,6 +4,34 @@ permissions:
   contents: read
   actions: read
 jobs:
+  fedora:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        sample: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - id: cpu
+        run: |
+          lscpu | grep -E 'Vendor ID|Model name'
+          if grep -q GenuineIntel /proc/cpuinfo; then echo intel=yes >> "$GITHUB_OUTPUT"; fi
+      - if: steps.cpu.outputs.intel == 'yes'
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+          ref: 3474fb3a4144bcd3b4fcbf0cd9ef695759b28d84
+      - name: Intel all-core sweep
+        if: steps.cpu.outputs.intel == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/7xyo/npb-scaling/actions/artifacts/17154814892/zip > fedora.zip
+          echo 'b11b326c6876eec7244e5afe2ef1a10ce6afc36a3019cf451df3b7a841858a0c  fedora.zip' | sha256sum -c
+          unzip fedora.zip
+          tar xzf npb-scaling-*-fedora-x86_64.tar.gz
+          docker run --rm --network none -v "$PWD:/src:ro" -w /tmp registry.fedoraproject.org/fedora:44 python3 /src/release/smoke.py --all-cores --require-cpu intel /src/npb-scaling/npb-scaling
   windows:
     strategy:
       fail-fast: false
