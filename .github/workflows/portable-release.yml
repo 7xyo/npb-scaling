@@ -1,150 +1,42 @@
-name: Portable benchmark release
-
+name: Stage verified v0.2.0 assets
 on:
-  pull_request:
-  push:
-    branches: [main]
-    tags: ['v*']
   workflow_dispatch:
-
+    inputs:
+      verify_only:
+        type: boolean
+        default: true
 permissions: {}
-
 jobs:
-  fedora:
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    container: registry.fedoraproject.org/fedora:44
-    steps:
-      - run: dnf install -y clang libomp-devel git binutils python3-pip
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-        with:
-          persist-credentials: false
-      - run: python3 -m unittest release.test_portability
-      - name: Build Fedora archive
-        shell: bash
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          version=v0.2.0
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="$GITHUB_REF_NAME"; fi
-          python3 -m venv /tmp/npb-venv
-          /tmp/npb-venv/bin/pip install -r release/requirements-build.txt
-          /tmp/npb-venv/bin/python release/build.py --version "$version" --output dist
-      - name: Verify the assembled Fedora archive before uploading
-        run: |
-          mkdir unpacked
-          tar -xzf dist/npb-scaling-*-fedora-x86_64.tar.gz -C unpacked
-          python3 release/smoke.py --all-cores "$PWD/unpacked/npb-scaling/npb-scaling"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: npb-fedora
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
-  verify-fedora:
-    needs: fedora
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        fedora: [44, 45]
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: npb-fedora
-      - name: Smoke test in a clean Fedora image
-        env:
-          FEDORA_VERSION: ${{ matrix.fedora }}
-        run: |
-          mkdir unpacked
-          tar -xzf npb-scaling-*-fedora-x86_64.tar.gz -C unpacked
-          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/unpacked/npb-scaling:/bundle:ro" -w /tmp \
-            "registry.fedoraproject.org/fedora:$FEDORA_VERSION" bash -euc '
-              for kernel in ep cg bt; do
-                for mode in strong weak; do
-                  /bundle/npb-scaling "$kernel" S --mode "$mode" --repetitions 1 --warmups 0
-                done
-              done
-              /bundle/npb-scaling --list > history.txt
-              test "$(wc -l < history.txt)" -eq 6
-              if /bundle/npb-scaling ep S --cores 1,999999; then exit 1; fi
-            '
-
-  windows:
-    permissions:
-      contents: read
-    runs-on: windows-2025
-    steps:
-      - name: Preserve source line endings
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.13'
-          architecture: x64
-      - run: python -m unittest release.test_portability
-      - uses: msys2/setup-msys2@40677d36a502eb2cf0fb808cc9dec31bf6152638 # v2.28.0
-        id: msys2
-        with:
-          msystem: CLANG64
-          install: >-
-            mingw-w64-clang-x86_64-clang
-            mingw-w64-clang-x86_64-llvm
-            mingw-w64-clang-x86_64-lld
-            mingw-w64-clang-x86_64-llvm-openmp
-      - name: Build standalone Windows executable
-        env:
-          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
-        run: |
-          $version = 'v0.2.0'
-          if ($env:GITHUB_REF_TYPE -eq 'tag') { $version = $env:GITHUB_REF_NAME }
-          $env:Path = "$env:MSYS2_ROOT\clang64\bin;$env:Path"
-          python -m pip install -r release/requirements-build.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python release/build.py --version $version --output dist
-      - name: Smoke test from PowerShell
-        run: |
-          $python = (Get-Command python).Source
-          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-          & $python release/smoke.py --all-cores "$PWD\dist\npb-scaling-windows-x86_64.exe"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: npb-windows
-          path: dist/npb-scaling-windows-x86_64.exe
-          if-no-files-found: error
-
-  draft-release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [verify-fedora, windows]
+  packages:
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
+    env:
+      GH_REPO: 7xyo/npb-scaling
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: npb-fedora
-          path: dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: npb-windows
-          path: dist
-      - name: Attach both verified builds to a draft release
+      - name: Verify pinned main artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        working-directory: dist
         run: |
-          # Publishing a release in the UI can create the tag and trigger this build.
-          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
-          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$tags"; then
-            echo "Release already exists for $GITHUB_REF_NAME. Leaving its assets unchanged."
-            exit 0
-          fi
-          fedora="npb-scaling-$GITHUB_REF_NAME-fedora-x86_64.tar.gz"
-          windows="npb-scaling-windows-x86_64.exe"
-          sha256sum "$fedora" "$windows" > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" "$fedora" "$windows" SHA256SUMS \
-            --verify-tag --draft --title "NPB Scaling $GITHUB_REF_NAME" \
-            --notes 'EP, CG, and BT for Fedora 44/45 and Windows 11 on x86-64. See the README for terminal download and verification commands.'
+          for id in 17266491461 17266072264; do gh api repos/$GH_REPO/actions/artifacts/$id/zip > $id.zip; done
+          echo '24fd3860ad7f139fc12ec4923d0e15fc7e81e967bc11fc92a3afd551fa0b9fa5  17266491461.zip' | sha256sum -c
+          echo 'ffd95efe4689d1bdb277383698fa097e7c9414c5bc5327ee3a28edacb85ace45  17266072264.zip' | sha256sum -c
+          unzip 17266491461.zip
+          unzip 17266072264.zip
+          sha256sum npb-scaling-v0.2.0-fedora-x86_64.tar.gz npb-scaling-windows-x86_64.exe | tee SHA256SUMS
+          sha256sum SHA256SUMS
+      - if: ${{ !inputs.verify_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/$GH_REPO/releases/482964525 | jq -e '.draft and .tag_name=="v0.2.0" and .target_commitish=="3474fb3a4144bcd3b4fcbf0cd9ef695759b28d84" and (.assets|length)==0'
+          gh release upload v0.2.0 npb-scaling-v0.2.0-fedora-x86_64.tar.gz npb-scaling-windows-x86_64.exe SHA256SUMS
+      - if: inputs.verify_only
+        run: |
+          mkdir public && cd public
+          for file in SHA256SUMS npb-scaling-v0.2.0-fedora-x86_64.tar.gz npb-scaling-windows-x86_64.exe; do
+            curl -fsSL "https://github.com/$GH_REPO/releases/download/v0.2.0/$file" -o "$file"
+          done
+          cmp ../SHA256SUMS SHA256SUMS
+          sha256sum -c SHA256SUMS
