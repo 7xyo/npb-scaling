@@ -20,7 +20,7 @@ jobs:
           fetch() {
             gh api "repos/7xyo/npb-scaling/actions/artifacts/$2/zip" > "$1.zip"
             echo "$3  $1.zip" | sha256sum -c
-            unzip "$1.zip" -d "$1"
+            python -m zipfile -e "$1.zip" "$1"
             sha256sum "$1"/*.exe
           }
           fetch baseline 17020840529 4bfc669f9585965ebbe665f0a587f817241328e944d0e732d5379fc1c39a1346
